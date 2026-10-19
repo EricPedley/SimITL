@@ -133,6 +133,9 @@ static vec3  gKick{0.0f, 0.0f, 0.0f};   // --kick: world rate (rad/s) at release
 static bool  gArm = true;
 static bool  gLevel = false;       // --level: start in level flight, nose +x
 static float gVel = 0.0f;          // --vel: airspeed (m/s) along the nose at release
+// --start r00,r01,...,r22,vx,vy,vz,wx,wy,wz,height: replay from a logged
+// flight state (body->world rows, world velocity and rates, height)
+static std::vector<float> gStart;
 static float gThr2 = -2.0f;        // --thr2/--thr2-at: throttle step for speed changes
 static float gThr2At = 1e9f;          // --noarm: never raise AUX1 (Betaflight
                                    // refuses CLI/MSP config while armed)
@@ -326,6 +329,15 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
   in.position = {0.0f, 200.0f, 0.0f};
   const float v0 = (gVel > 0.0f) ? gVel : 12.0f;   // --vel overrides
   in.linearVelocity = {v0, 0.0f, 0.0f};
+  Vec3F startVel{v0, 0.0f, 0.0f}, startOmega{0.0f, 0.0f, 0.0f};
+  if (!gStart.empty()) {
+    const auto& g = gStart;
+    for (int i = 0; i < 3; i++) in.rotation[i] = {g[3 * i], g[3 * i + 1], g[3 * i + 2]};
+    startVel = {g[9], g[10], g[11]};
+    startOmega = {g[12], g[13], g[14]};
+    in.position = {0.0f, g[15], 0.0f};
+    in.linearVelocity = startVel;
+  }
 
   simitl_init(si);
 
@@ -375,8 +387,9 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
       in.position.y += o.linearVelocity.y * dt;
       in.position.z += o.linearVelocity.z * dt;
     } else {
-      // release into cruise speed when boot ends
-      in.linearVelocity = {v0, 0.0f, 0.0f};
+      // release into cruise speed (or the --start state) when boot ends
+      in.linearVelocity = startVel;
+      in.angularVelocity = startOmega;
     }
 
     if (((int)(t * 1000.0f)) % 25 == 0) {   // 40 Hz log rate
@@ -445,6 +458,14 @@ int main(int argc, char** argv) {
     else if (a == "--noarm") gArm = false;
     else if (a == "--level") gLevel = true;
     else if (a == "--vel") gVel = std::stof(val("vel"));
+    else if (a == "--start") {
+      std::string v = val("start");
+      std::replace(v.begin(), v.end(), ',', ' ');
+      std::istringstream ss(v);
+      float x;
+      while (ss >> x) gStart.push_back(x);
+      if (gStart.size() != 16) { fmt::print(stderr, "--start needs 16 values\n"); return 2; }
+    }
     else if (a == "--thr2") gThr2 = std::stof(val("thr2"));
     else if (a == "--thr2-at") gThr2At = std::stof(val("thr2-at"));
     else if (a == "--aux2") gAux2 = std::stof(val("aux2"));

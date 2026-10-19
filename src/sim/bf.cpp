@@ -155,6 +155,7 @@ namespace SimITL{
       simState.stateOutput.armed = simState.armed ? 1U : 0U;
       simState.stateOutput.armingDisableFlags = simState.armingDisabledFlags;
       simState.microsPassed = BF::micros_passed;
+      simState.stateOutput.fcMicros = BF::micros_passed;
       simState.motorsState[0].pwm = BF::motorsPwm[0] / 1000.0f;
       simState.motorsState[1].pwm = BF::motorsPwm[1] / 1000.0f;
       simState.motorsState[2].pwm = BF::motorsPwm[2] / 1000.0f;

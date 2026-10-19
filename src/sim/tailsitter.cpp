@@ -104,8 +104,12 @@ namespace SimITL{
       s.chord = ts.rootChord + (ts.tipChord - ts.rootChord) * t;
       s.tc = ts.thicknessRatioRoot + (ts.thicknessRatioTip - ts.thicknessRatioRoot) * t;
       s.leX = tanf(sweep) * std::max(fabsf(s.y) - ts.rootHalfWidth, 0.0f);
-      s.a1 = ts.camberA1Root + (ts.camberA1Tip - ts.camberA1Root) * t;
-      s.a2 = ts.camberA2Root + (ts.camberA2Tip - ts.camberA2Root) * t;
+      // camber and twist blend root->tip by t^n: n = 1 is linear, larger
+      // concentrates the tip's section and washout outboard
+      const float tc = powf(t, ts.camberBlendExponent);
+      s.a1 = ts.camberA1Root + (ts.camberA1Tip - ts.camberA1Root) * tc;
+      s.a2 = ts.camberA2Root + (ts.camberA2Tip - ts.camberA2Root) * tc;
+      s.twist = ts.twistTipDeg * float(M_PI) / 180.0f * powf(t, ts.twistExponent);
       const float ay = fabsf(s.y);
       s.flapSide = (ay >= ts.elevonInboardY && ay <= ts.elevonOutboardY)
                  ? (s.y < 0.0f ? 0 : 1) : -1;
@@ -312,8 +316,8 @@ namespace SimITL{
 
     // --- pass 1: per-strip flow and section parameters ----------------------
     struct StripFlow {
-      vec3 cHat, sHat;
-      float vs, v2, vn, alpha, shift, flapM, clMax;
+      vec3 cHat, sHat, nHat;
+      float vs, v2, vn, alpha, shift, flapM, flapCd, clMax;
       bool reversed;
     };
     const size_t n = mStrips.size();
@@ -342,10 +346,16 @@ namespace SimITL{
       // section (|y| < rootHalfWidth) is unswept.
       const float lam = (ay > ts.rootHalfWidth) ? ts.sweepC4Deg * float(M_PI) / 180.0f : 0.0f;
       const float side = (s.y > 0.0f) ? 1.0f : -1.0f;
-      q.cHat = vec3{cosf(lam), side * sinf(lam), 0.0f};   // chordwise, forward
       q.sHat = vec3{-sinf(lam), side * cosf(lam), 0.0f};  // along the c/4 line, outboard
+      // Geometric twist turns the section about s-hat: chord forward and
+      // up for nose-up incidence, normal (down) turned with it
+      const vec3 cFlat{cosf(lam), side * sinf(lam), 0.0f};
+      const vec3 zDown{0.0f, 0.0f, 1.0f};
+      const float ct = cosf(s.twist), stw = sinf(s.twist);
+      q.cHat = cFlat * ct - zDown * stw;                   // chordwise, forward
+      q.nHat = cFlat * stw + zDown * ct;                   // section normal, down
       const float un = dot(v, q.cHat);
-      const float wn = v[2];
+      const float wn = dot(v, q.nHat);
       q.vs = dot(v, q.sHat);
       q.v2 = un * un + wn * wn;
       q.vn = sqrtf(q.v2);
@@ -391,6 +401,11 @@ namespace SimITL{
       // elevon as an equivalent incidence shift, so stall carries over
       q.shift = flapLiftSlope * deltaRad / (2.0f * float(M_PI)) - alphaL0;
       q.flapM = flapMomentSlope * deltaRad;
+      // profile drag of a deflected plain flap, either direction (the
+      // separated hinge region); a reversed-flow section gets none
+      const float sd = sinf(deltaRad);
+      q.flapCd = (s.flapSide >= 0 && !q.reversed)
+               ? ts.flapDragK * (1.0f - ts.xHinge) * sd * sd : 0.0f;
       const float re = TS_RHO * q.vn * s.chord / TS_MU;
       q.clMax = clMaxFor(s, re);
     }
@@ -445,15 +460,18 @@ namespace SimITL{
     // --- pass 3: forces, lift perpendicular to the downwashed inflow --------
     vec3 F{0.0f, 0.0f, 0.0f};
     vec3 M{0.0f, 0.0f, 0.0f};
-    const vec3 zHat{0.0f, 0.0f, 1.0f};
+    mStalled[0] = mStalled[1] = 0;
     for (size_t k = 0; k < n; k++){
       const Strip& s = mStrips[k];
       const StripFlow& q = st[k];
       const float aFlow = q.alpha - aInd[k];
+      if (q.reversed || fabsf(aFlow + q.shift) > q.clMax / (2.0f * float(M_PI)))
+        mStalled[s.y < 0.0f ? 0 : 1]++;
       Strip sc = s;
       sc.clMax = q.clMax;
       float cl, cd, cm;
       sectionClCdCm(sc, aFlow + q.shift, cl, cd, cm);
+      cd += q.flapCd;
       cm = q.reversed ? 0.0f : cm + q.flapM;
       const float qd = 0.5f * TS_RHO * q.v2;
       const float dA = s.chord * s.dy;
@@ -463,8 +481,8 @@ namespace SimITL{
       // tilting lift back by 2 alpha.)
       const float sa = sinf(aFlow), ca = cosf(aFlow);
       const float xs = q.reversed ? -1.0f : 1.0f;
-      const vec3 fDir = q.cHat * (sa * xs) + zHat * (-ca);
-      const vec3 dDir = q.cHat * (-ca * xs) + zHat * (-sa);
+      const vec3 fDir = q.cHat * (sa * xs) + q.nHat * (-ca);
+      const vec3 dDir = q.cHat * (-ca * xs) + q.nHat * (-sa);
       // spanwise skin friction: half the profile drag coefficient
       const vec3 fSpan = q.sHat * (-0.5f * TS_RHO * fabsf(q.vs) * q.vs * 0.5f * ts.cd0 * dA);
       const vec3 fStrip = fDir * (qd * dA * cl) + dDir * (qd * dA * cd) + fSpan;
@@ -719,6 +737,7 @@ namespace SimITL{
     vec3 fAero, mAero;
     computeForces(vW, wW, basis, mServoDeg[0], mServoDeg[1], thrust,
                   fAero, mAero);
+    const vec3 fStripSum = fAero, mStripSum = mAero;
 
     // thrust force along +x_a plus its moment arms
     const float motorXAero = ts.cgX - ts.motorXAft;
@@ -744,6 +763,33 @@ namespace SimITL{
     }
 
     // forces to world, integrate velocity
+    // diagnostics: airflow at the CG and the moment split
+    {
+      StateOutput& so = mSimState->stateOutput;
+      const vec3 vAc = xform_inv(basisA, vW);
+      const float V = length(vAc);
+      so.airspeed = V;
+      so.alphaDeg = atan2f(vAc[2], vAc[0]) * 180.0f / float(M_PI);
+      so.betaDeg = (V > 1e-3f) ? asinf(clamp(vAc[1] / V, -1.0f, 1.0f)) * 180.0f / float(M_PI) : 0.0f;
+      for (int k = 0; k < 3; k++){
+        so.aeroForce[k] = fStripSum[k];
+        so.aeroMoment[k] = mStripSum[k];
+        so.propMoment[k] = mAero[k] - mStripSum[k];
+      }
+      // the elevons' share: the same flow with both elevons neutral
+      const int32_t stalled[2] = {mStalled[0], mStalled[1]};
+      vec3 fBare, mBare;
+      computeForces(vW, wW, basis, 0.0f, 0.0f, thrust, fBare, mBare);
+      mStalled[0] = stalled[0];
+      mStalled[1] = stalled[1];
+      for (int k = 0; k < 3; k++) so.elevonMoment[k] = mStripSum[k] - mBare[k];
+      so.thrustN[0] = thrust[0];
+      so.thrustN[1] = thrust[1];
+      so.stalledStrips[0] = mStalled[0];
+      so.stalledStrips[1] = mStalled[1];
+      so.numStrips = static_cast<int32_t>(mStrips.size());
+    }
+
     vec3 fW = xform(basisA, fAero);
     const vec3 grav{0.0f, -TS_G * std::max(ts.mass, 1e-3f), 0.0f};
     fW = fW + grav;

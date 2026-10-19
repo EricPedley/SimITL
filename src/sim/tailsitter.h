@@ -57,6 +57,7 @@ namespace SimITL{
         float a1, a2;   // camber coefficients
         float tc;       // thickness ratio
         int   flapSide; // -1 none, 0 left elevon, 1 right elevon
+        float twist;    // section incidence vs the root, rad, nose-up +
         float clMax;    // from the correlation (evaluated lazily per Re)
       };
 
@@ -87,6 +88,8 @@ namespace SimITL{
 
       // servo dynamic state, deg of elevon deflection {left, right}
       float mServoDeg[2] = {0.0f, 0.0f};
+      // written by computeForces for the diagnostics output
+      mutable int32_t mStalled[2] = {0, 0};
 
       SampleCurve mBatVoltageCurve{{
         {-0.06, 4.4  }, //allows overcharge

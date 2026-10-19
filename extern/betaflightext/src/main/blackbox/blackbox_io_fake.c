@@ -220,7 +220,12 @@ bool blackboxDeviceFlushForceComplete(void)
 bool blackboxDeviceOpen(void) {
     switch (blackboxConfig()->device) {
         case BLACKBOX_DEVICE_SERIAL:
-            blackboxFile = fopen("blackbox.bbl", "wb");
+        {
+            // the host picks each log's file (SimITL front end: one per
+            // flight); opened on every arm
+            const char *path = getenv("SIMITL_BLACKBOX_PATH");
+            blackboxFile = fopen((path && path[0]) ? path : "blackbox.bbl", "wb");
+        }
             if (!blackboxFile) return false;
             fseek(blackboxFile, 0, SEEK_END);
             return true;

@@ -66,6 +66,11 @@ struct TailsitterInit {
   float leSweepDeg = 0.0f;       // leading edge sweep of the tapered panel
   float sweepC4Deg = 0.0f;       // quarter-chord sweep, for sweep theory
   float hingeSweepDeg = 0.0f;    // elevon hinge-line sweep (flap effectiveness)
+  float twistTipDeg = 0.0f;      // geometric twist at the tip, 0 at the root;
+                                 // nose-up positive (washout < 0)
+  float twistExponent = 1.0f;    // twist(t) = twistTipDeg * t^n over the taper
+                                 // (1 = linear; >1 concentrates it outboard)
+  float camberBlendExponent = 1.0f; // root->tip camber blend weight t^n
   float thicknessRatioRoot = 0.0f;
   float thicknessRatioTip = 0.0f;
   // Birnbaum-Glauert camber coefficients, root and tip
@@ -113,6 +118,7 @@ struct TailsitterInit {
   float propStoppedCd = 0.15f;   // drag of a stopped prop on its disk area
                                  // (blended out as it spins up)
   float cd0 = 0.02f;             // section profile drag in the attached range
+  float flapDragK = 0.9f;        // elevon deflection drag: dCd = K cf/c sin^2(delta)
   float cdInduced = 0.0f;        // extra Cl^2 term; 0 -> 1/(pi*AR*e), e=0.85
   float cdmaxViterna = 0.0f;     // flat-plate drag ceiling; 0 -> 1.11+0.018*AR
   int32_t numStrips = 33;        // spanwise strips, odd recommended
@@ -295,6 +301,25 @@ struct StateOutput{
   uint8_t beep = 0U;
 
   uint8_t osd[16*30] {};
+
+  // FC clock (us since boot): the blackbox "time" field, so a host log can
+  // share its timebase
+  uint64_t fcMicros = 0;
+
+  // tailsitter aero diagnostics (aero frame: x forward, y right, z down)
+  float airspeed = 0.0f;          // m/s at the CG
+  float alphaDeg = 0.0f;
+  float betaDeg = 0.0f;
+  float aeroForce[3] {};          // N, strip aerodynamics only
+  float aeroMoment[3] {};         // N m about the CG, strip aerodynamics only
+  float propMoment[3] {};         // N m: thrust arms, reaction torque, gyro
+  float elevonMoment[3] {};       // N m: part of aeroMoment due to the
+                                  // elevons (aeroMoment minus the same flow
+                                  // with both elevons at 0)
+  float thrustN[2] {};            // per side {right, left}
+  int32_t stalledStrips[2] {};    // strips past stall or in reversed flow,
+                                  // {left (y<0), right}
+  int32_t numStrips = 0;
 };
 
 #endif

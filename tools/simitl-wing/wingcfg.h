@@ -43,6 +43,9 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
   ts.leSweepDeg       = (float)j.get("leSweepDeg").asNumber(0.0);
   ts.sweepC4Deg       = (float)j.get("quarterChordSweepDeg").asNumber(0.0);
   ts.hingeSweepDeg    = (float)j.get("hingeSweepDeg").asNumber(0.0);
+  ts.twistTipDeg      = (float)j.get("twistTipDeg").asNumber(0.0);
+  ts.twistExponent    = (float)j.get("twistExponent").asNumber(1.0);
+  ts.camberBlendExponent = (float)j.get("camberBlendExponent").asNumber(1.0);
   ts.thicknessRatioRoot = (float)j.get("thicknessRatioRoot").asNumber(0.09);
   ts.thicknessRatioTip  = (float)j.get("thicknessRatioTip").asNumber(0.09);
 
@@ -93,6 +96,7 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     ts.slipstreamDevelopment = (float)a.get("slipstreamDevelopment").asNumber(ts.slipstreamDevelopment);
     ts.slipstreamWidthFactor = (float)a.get("slipstreamWidthFactor").asNumber(ts.slipstreamWidthFactor);
     ts.cd0            = (float)a.get("cd0").asNumber(ts.cd0);
+    ts.flapDragK      = (float)a.get("flapDragK").asNumber(ts.flapDragK);
     ts.cdInduced      = (float)a.get("cdInduced").asNumber(ts.cdInduced);
     ts.cdmaxViterna   = (float)a.get("cdmaxViterna").asNumber(ts.cdmaxViterna);
     ts.numStrips      = a.get("numStrips").asInt(ts.numStrips);
