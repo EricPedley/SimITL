@@ -78,6 +78,18 @@ struct TailsitterInit {
   float camberA2Root = 0.0f;
   float camberA1Tip = 0.0f;
   float camberA2Tip = 0.0f;
+  // Optional break section between root and tip, a fraction breakT along
+  // the tapered span; the outer panel runs from it to the tip with its own
+  // sweeps.  hasBreak = 0: the straight line from root to tip.
+  int32_t hasBreak = 0;
+  float breakT = 0.5f;
+  float breakChord = 0.0f;
+  float thicknessRatioBreak = 0.0f;
+  float camberA1Break = 0.0f;
+  float camberA2Break = 0.0f;
+  float leSweepOuterDeg = 0.0f;
+  float sweepC4OuterDeg = 0.0f;
+  float hingeSweepOuterDeg = 0.0f;
 
   // elevons (per side, symmetric)
   float xHinge = 0.0f;           // hinge station as fraction of local chord

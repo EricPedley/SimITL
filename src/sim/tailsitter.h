@@ -58,6 +58,8 @@ namespace SimITL{
         float tc;       // thickness ratio
         int   flapSide; // -1 none, 0 left elevon, 1 right elevon
         float twist;    // section incidence vs the root, rad, nose-up +
+        float lam;      // quarter-chord sweep of the strip's panel, rad
+        float lamHinge; // hinge-line sweep of the strip's panel, rad
         float clMax;    // from the correlation (evaluated lazily per Re)
       };
 

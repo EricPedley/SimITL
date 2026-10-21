@@ -72,7 +72,10 @@ namespace SimITL{
     const float spanRoot = f0 * semi;
     const float spanTaper = semi - spanRoot;
     const float areaRoot = ts.rootChord * spanRoot;
-    const float areaTaper = 0.5f * (ts.rootChord + ts.tipChord) * spanTaper;
+    const float areaTaper = ts.hasBreak
+      ? 0.5f * (ts.rootChord + ts.breakChord) * ts.breakT * spanTaper
+        + 0.5f * (ts.breakChord + ts.tipChord) * (1.0f - ts.breakT) * spanTaper
+      : 0.5f * (ts.rootChord + ts.tipChord) * spanTaper;
     mWingArea = 2.0f * (areaRoot + areaTaper);
     mAspectRatio = (mWingArea > 1e-9f) ? ts.span * ts.span / mWingArea : 4.0f;
     mCdmax = (ts.cdmaxViterna > 0.0f) ? ts.cdmaxViterna
@@ -82,6 +85,12 @@ namespace SimITL{
     mServoDeg[1] = 0.0f;
 
     buildStrips();
+  }
+
+  // piecewise linear in u through (0, root), (ub, brk), (1, tip)
+  static float piecewise(float u, float ub, float root, float brk, float tip){
+    if (u > ub) return brk + (tip - brk) * (u - ub) / std::max(1.0f - ub, 1e-9f);
+    return root + (brk - root) * u / std::max(ub, 1e-9f);
   }
 
   void TailsitterPhysics::buildStrips(){
@@ -101,14 +110,37 @@ namespace SimITL{
       const float f = fabsf(s.y) / semi;
       // taper fraction: 0 across the centre strip, linear to the tip
       const float t = clamp((f - f0) / std::max(1.0f - f0, 1e-9f), 0.0f, 1.0f);
-      s.chord = ts.rootChord + (ts.tipChord - ts.rootChord) * t;
-      s.tc = ts.thicknessRatioRoot + (ts.thicknessRatioTip - ts.thicknessRatioRoot) * t;
-      s.leX = tanf(sweep) * std::max(fabsf(s.y) - ts.rootHalfWidth, 0.0f);
-      // camber and twist blend root->tip by t^n: n = 1 is linear, larger
-      // concentrates the tip's section and washout outboard
       const float tc = powf(t, ts.camberBlendExponent);
-      s.a1 = ts.camberA1Root + (ts.camberA1Tip - ts.camberA1Root) * tc;
-      s.a2 = ts.camberA2Root + (ts.camberA2Tip - ts.camberA2Root) * tc;
+      const float sweepC4 = ts.sweepC4Deg * float(M_PI) / 180.0f;
+      const float hingeSweep = ts.hingeSweepDeg * float(M_PI) / 180.0f;
+      if (!ts.hasBreak){
+        s.chord = ts.rootChord + (ts.tipChord - ts.rootChord) * t;
+        s.tc = ts.thicknessRatioRoot + (ts.thicknessRatioTip - ts.thicknessRatioRoot) * t;
+        s.leX = tanf(sweep) * std::max(fabsf(s.y) - ts.rootHalfWidth, 0.0f);
+        // camber and twist blend root->tip by t^n: n = 1 is linear, larger
+        // concentrates the tip's section and washout outboard
+        s.a1 = ts.camberA1Root + (ts.camberA1Tip - ts.camberA1Root) * tc;
+        s.a2 = ts.camberA2Root + (ts.camberA2Tip - ts.camberA2Root) * tc;
+        s.lam = sweepC4;
+        s.lamHinge = hingeSweep;
+      } else {
+        // two tapered panels, root -> break -> tip, each linear; camber
+        // blends by t^n with the break at breakT^n on that scale
+        const float tb = ts.breakT;
+        const float tbb = powf(tb, ts.camberBlendExponent);
+        const bool outer = t > tb;
+        s.chord = piecewise(t, tb, ts.rootChord, ts.breakChord, ts.tipChord);
+        s.tc = piecewise(t, tb, ts.thicknessRatioRoot, ts.thicknessRatioBreak, ts.thicknessRatioTip);
+        const float yt = std::max(fabsf(s.y) - ts.rootHalfWidth, 0.0f);
+        const float yb = tb * (semi - ts.rootHalfWidth);
+        s.leX = tanf(sweep) * std::min(yt, yb)
+              + tanf(ts.leSweepOuterDeg * float(M_PI) / 180.0f) * std::max(yt - yb, 0.0f);
+        s.a1 = piecewise(tc, tbb, ts.camberA1Root, ts.camberA1Break, ts.camberA1Tip);
+        s.a2 = piecewise(tc, tbb, ts.camberA2Root, ts.camberA2Break, ts.camberA2Tip);
+        s.lam = outer ? ts.sweepC4OuterDeg * float(M_PI) / 180.0f : sweepC4;
+        s.lamHinge = outer ? ts.hingeSweepOuterDeg * float(M_PI) / 180.0f : hingeSweep;
+      }
+      if (fabsf(s.y) <= ts.rootHalfWidth) s.lam = 0.0f;
       s.twist = ts.twistTipDeg * float(M_PI) / 180.0f * powf(t, ts.twistExponent);
       const float ay = fabsf(s.y);
       s.flapSide = (ay >= ts.elevonInboardY && ay <= ts.elevonOutboardY)
@@ -344,7 +376,7 @@ namespace SimITL{
       // so sideslip loads the two halves differently -- the swept wing's
       // roll-from-sideslip and weak directional stiffness.  The centre
       // section (|y| < rootHalfWidth) is unswept.
-      const float lam = (ay > ts.rootHalfWidth) ? ts.sweepC4Deg * float(M_PI) / 180.0f : 0.0f;
+      const float lam = s.lam;
       const float side = (s.y > 0.0f) ? 1.0f : -1.0f;
       q.sHat = vec3{-sinf(lam), side * cosf(lam), 0.0f};  // along the c/4 line, outboard
       // Geometric twist turns the section about s-hat: chord forward and
@@ -392,8 +424,8 @@ namespace SimITL{
       // The section flow is normal to the c/4 line (dynamic pressure x
       // cos^2 of the c/4 sweep), but the elevon rotates about its own hinge,
       // whose effectiveness goes as cos^2 of the hinge sweep: rescale.
-      if (s.flapSide >= 0 && lam > 0.0f){
-        const float ch = cosf(ts.hingeSweepDeg * float(M_PI) / 180.0f) / cosf(lam);
+      if (s.flapSide >= 0 && lam != 0.0f){
+        const float ch = cosf(s.lamHinge) / cosf(lam);
         flapLiftSlope *= ch * ch;
         flapMomentSlope *= ch * ch;
       }

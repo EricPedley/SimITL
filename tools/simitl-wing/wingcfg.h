@@ -57,6 +57,22 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     ts.camberA2Tip  = (float)c.get("a2Tip").asNumber(ts.camberA2Root);
   }
 
+  if (j.has("break")) {
+    auto b = j.get("break");
+    ts.hasBreak = 1;
+    ts.breakT              = (float)b.get("t").asNumber(0.5);
+    const float tb = ts.breakT;
+    const float tbb = powf(tb, ts.camberBlendExponent);
+    ts.breakChord          = (float)b.get("chord").asNumber(ts.rootChord + (ts.tipChord - ts.rootChord) * tb);
+    ts.thicknessRatioBreak = (float)b.get("thicknessRatio").asNumber(
+        ts.thicknessRatioRoot + (ts.thicknessRatioTip - ts.thicknessRatioRoot) * tb);
+    ts.camberA1Break       = (float)b.get("a1").asNumber(ts.camberA1Root + (ts.camberA1Tip - ts.camberA1Root) * tbb);
+    ts.camberA2Break       = (float)b.get("a2").asNumber(ts.camberA2Root + (ts.camberA2Tip - ts.camberA2Root) * tbb);
+    ts.leSweepOuterDeg     = (float)b.get("leSweepOuterDeg").asNumber(ts.leSweepDeg);
+    ts.sweepC4OuterDeg     = (float)b.get("quarterChordSweepOuterDeg").asNumber(ts.sweepC4Deg);
+    ts.hingeSweepOuterDeg  = (float)b.get("hingeSweepOuterDeg").asNumber(ts.hingeSweepDeg);
+  }
+
   ts.xHinge           = (float)j.get("xHinge").asNumber(0.78);
   ts.elevonInboardY   = (float)j.get("elevonInboardY").asNumber(0.0);
   ts.elevonOutboardY  = (float)j.get("elevonOutboardY").asNumber(0.15);
