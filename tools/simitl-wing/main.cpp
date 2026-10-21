@@ -423,6 +423,17 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
   return 0;
 }
 
+// Leave without running static destructors.  SimITL's Sim singleton joins its
+// websocket thread in its destructor, and that thread can sit in libwebsockets'
+// poll() for up to ~30 s (lws ignores the service timeout, and
+// lws_cancel_service() did not reliably wake it), so a 3 s run took 30 s of
+// wall time.  Everything this tool produces is on stdout/stderr; flush and go.
+static int exitNow(int rc) {
+  fflush(stdout);
+  fflush(stderr);
+  std::_Exit(rc);
+}
+
 int main(int argc, char** argv) {
   std::signal(SIGINT, onSigint);
 
@@ -489,11 +500,9 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  if (mode == "forces") {
-    return runForces(wingPath, gridPath, outPath);
-  }
-  if (mode == "replay") {
-    return runReplay(wingPath, eeprom, sticksPath);
-  }
-  return runIdle(wingPath, eeprom, duration, verbose, frozen, injOmega);
+  int rc = 0;
+  if (mode == "forces") rc = runForces(wingPath, gridPath, outPath);
+  else if (mode == "replay") rc = runReplay(wingPath, eeprom, sticksPath);
+  else rc = runIdle(wingPath, eeprom, duration, verbose, frozen, injOmega);
+  return exitNow(rc);
 }
