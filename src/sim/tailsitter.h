@@ -57,14 +57,20 @@ namespace SimITL{
         float a1, a2;   // camber coefficients
         float tc;       // thickness ratio
         int   flapSide; // -1 none, 0 left elevon, 1 right elevon
+        float flapFrac; // share of the strip's width on the elevon
         float twist;    // section incidence vs the root, rad, nose-up +
         float lam;      // quarter-chord sweep of the strip's panel, rad
         float lamHinge; // hinge-line sweep of the strip's panel, rad
+        float gam;      // dihedral of the strip's panel, rad, tips up +
+        float zUp;      // leading-edge height above the root chord plane, m
+        float lift;     // fraction of its lift kept (0 past the sweep cutoff)
+        float xLift;    // where its lift acts, m aft of the root LE
         float clMax;    // from the correlation (evaluated lazily per Re)
       };
 
       void buildStrips();
-      void buildDownwash();
+      void buildLattice();
+      void loft(float ay, float& chord, float& le, float& zUp) const;
       float inducedVelocity(float thrustN, float vInf, float diskArea) const;
       float clMaxFor(const Strip& s, float re) const;
       void sectionClCdCm(const Strip& s, float alphaEffRad,
@@ -79,7 +85,20 @@ namespace SimITL{
 
       SimState* mSimState = nullptr;
       std::vector<Strip> mStrips;
-      std::vector<float> mDownwash;   // n x n lifting-line influence (row-major)
+      // Vortex lattice (see sim/wing_jax.py): VLM_CHORD panels per strip,
+      // geometry only, built once in buildLattice.  Points in aero axes
+      // about the CG.
+      static constexpr int VLM_FRONT = 3, VLM_AFT = 2, VLM_CHORD = VLM_FRONT + VLM_AFT;
+      // (double: the products run over N = 165 terms, and float rounding
+      // there is ~1e-5 of the force -- cheap to avoid)
+      std::vector<double> mVlmInv;    // N x N inverse influence (row-major)
+      std::vector<double> mVlmG;      // N x n: inverse times the strip-sum
+      std::vector<double> mVlmH;      // n x n: strip sums of mVlmG
+      std::vector<vec3> mVlmP;        // flow-tangency points
+      std::vector<float> mVlmSlope;   // camber-line slope angle at each point
+      std::vector<char> mVlmFlap;     // panel is on the elevon
+      std::vector<vec3> mVlmLa, mVlmMa, mVlmLb, mVlmMb;  // legs over the wing
+      float mVlmW2d[VLM_CHORD] = {};  // 2D circulation row (unit chord)
       float mAspectRatio = 4.0f;
       float mWingArea = 0.0f;
       float mCdmax = 1.5f;

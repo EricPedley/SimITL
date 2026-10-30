@@ -94,8 +94,8 @@ static int runForces(const std::string& wingPath, const std::string& gridPath,
     const auto& tsc = ss.stateInit.tailsitter;
     const float motorXAero = tsc.cgX - tsc.motorXAft;
     const vec3 arm[2] = {
-      {motorXAero,  tsc.motorY, tsc.motorZ},
-      {motorXAero, -tsc.motorY, tsc.motorZ},
+      {motorXAero,  tsc.motorY, tsc.motorZ + tsc.cgZ},
+      {motorXAero, -tsc.motorY, tsc.motorZ + tsc.cgZ},
     };
     for (int i = 0; i < 2; i++){
       const vec3 fT{thrust[i], 0.0f, 0.0f};
@@ -137,7 +137,8 @@ static float gVel = 0.0f;          // --vel: airspeed (m/s) along the nose at re
 // flight state (body->world rows, world velocity and rates, height)
 static std::vector<float> gStart;
 static float gThr2 = -2.0f;        // --thr2/--thr2-at: throttle step for speed changes
-static float gThr2At = 1e9f;          // --noarm: never raise AUX1 (Betaflight
+static float gThr2At = 1e9f;
+static int   gLogMs = 25;          // --logms: replay log interval, ms (25 = 40 Hz)          // --noarm: never raise AUX1 (Betaflight
                                    // refuses CLI/MSP config while armed)
 
 static void scheduleRc(float t, StateInput& in) {
@@ -349,6 +350,7 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
   float t = 0.0f;
   bool wasArmed = false;
   const float dur = rows.back()[0] + 6.0f;
+  long step = 0;
   while (running && t < dur) {
     for (int i = 0; i < 8; i++) in.rcData[i] = 0.0f;
     in.rcData[2] = -1.0f;
@@ -368,7 +370,9 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
       if (!wasArmed) in.rcData[2] = -1.0f;  // BF only arms at throttle-low
     }
     // hold the pose through boot so gyro calibration sees a still airframe
-    if (t < 5.5f) {
+    // (and on through --hold, e.g. until the motors have spooled for a hover)
+    const float release = std::max(5.5f, gHoldUntil);
+    if (t < release) {
       in.angularVelocity = {0.0f, 0.0f, 0.0f};
       in.linearVelocity = {0.0f, 0.0f, 0.0f};
     }
@@ -382,7 +386,7 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
     copy(in.rotation, rot);
     in.angularVelocity = o.angularVelocity;
     in.linearVelocity  = o.linearVelocity;
-    if (t >= 5.5f) {
+    if (t >= release) {
       in.position.x += o.linearVelocity.x * dt;
       in.position.y += o.linearVelocity.y * dt;
       in.position.z += o.linearVelocity.z * dt;
@@ -392,11 +396,11 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
       in.angularVelocity = startOmega;
     }
 
-    if (((int)(t * 1000.0f)) % 25 == 0) {   // 40 Hz log rate
+    if (step++ % gLogMs == 0) {   // every gLogMs steps (1 ms each)
       fmt::print("{:.3f},{},{:.3f},{:.3f},{:.0f},{:.0f},{:.2f},{:.2f},"
                  "{:.3f},{:.3f},{:.3f},{:.2f},{:.2f},{:.2f},"
                  "{:.2f},{:.2f},{:.2f},"
-                 "{:.1f},{:.1f},{:.1f},{:.1f},{:.1f},{:.1f},"
+                 "{:.4f},{:.4f},{:.4f},{:.3f},{:.3f},{:.3f},"
                  "{:.0f},{:.0f},{:.0f},{:.0f},"
                  "{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},"
                  "{:.0f},{:.0f}\n",
@@ -478,6 +482,7 @@ int main(int argc, char** argv) {
       if (gStart.size() != 16) { fmt::print(stderr, "--start needs 16 values\n"); return 2; }
     }
     else if (a == "--thr2") gThr2 = std::stof(val("thr2"));
+    else if (a == "--logms") gLogMs = std::max(1, std::stoi(val("logms")));
     else if (a == "--thr2-at") gThr2At = std::stof(val("thr2-at"));
     else if (a == "--aux2") gAux2 = std::stof(val("aux2"));
     else if (a == "--kick") {

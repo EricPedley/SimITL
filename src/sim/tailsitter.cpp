@@ -88,6 +88,13 @@ namespace SimITL{
   }
 
   // piecewise linear in u through (0, root), (ub, brk), (1, tip)
+  // fraction of a strip of width dy centred at ay inside [lo, hi]: the elevon's
+  // ends and the wash's edges fall inside strips (sim/wing_jax.py span_cover)
+  static float spanCover(float ay, float dy, float lo, float hi){
+    const float y0 = ay - 0.5f * dy;
+    return clamp((hi - y0) / dy, 0.0f, 1.0f) - clamp((lo - y0) / dy, 0.0f, 1.0f);
+  }
+
   static float piecewise(float u, float ub, float root, float brk, float tip){
     if (u > ub) return brk + (tip - brk) * (u - ub) / std::max(1.0f - ub, 1e-9f);
     return root + (brk - root) * u / std::max(ub, 1e-9f);
@@ -141,52 +148,232 @@ namespace SimITL{
         s.lamHinge = outer ? ts.hingeSweepOuterDeg * float(M_PI) / 180.0f : hingeSweep;
       }
       if (fabsf(s.y) <= ts.rootHalfWidth) s.lam = 0.0f;
-      s.twist = ts.twistTipDeg * float(M_PI) / 180.0f * powf(t, ts.twistExponent);
+      // incidence root -> break -> tip on the t^n scale (with no break, the
+      // break defaults onto that line, so this is the plain t^n twist), and
+      // the leading-edge height and dihedral, root -> break -> tip in t
+      {
+        const float tb = ts.hasBreak ? ts.breakT : 0.5f;
+        const float tw = piecewise(powf(t, ts.twistExponent), powf(tb, ts.twistExponent),
+                                   ts.twistRootDeg, ts.twistBreakDeg, ts.twistTipDeg);
+        s.twist = tw * float(M_PI) / 180.0f;
+        s.zUp = piecewise(t, tb, 0.0f, ts.zBreak, ts.zTip);
+        const float semiT = semi - ts.rootHalfWidth;
+        const float yb = tb * semiT;
+        s.gam = (t > tb) ? atan2f(ts.zTip - ts.zBreak, std::max(semiT - yb, 1e-9f))
+                         : atan2f(ts.zBreak, std::max(yb, 1e-9f));
+        if (fabsf(s.y) <= ts.rootHalfWidth) s.gam = 0.0f;
+      }
+      // a panel swept past the cutoff is drag and mass, not wing: lift,
+      // circulation and moment fade to zero over +-5 deg (wing_jax.lift_scale)
+      s.lift = clamp((ts.liftCutoffSweepDeg + 5.0f - fabsf(s.lam) * 180.0f / float(M_PI))
+                     / 10.0f, 0.0f, 1.0f);
+      s.xLift = s.leX + 0.25f * s.chord;
+      if (fabsf(s.y) <= ts.rootHalfWidth){
+        // the centre strip lifts only where its chord overlaps the first
+        // lifting section outboard (wing_jax.strips): the root while the
+        // inner panel lifts, the break once it is past the cutoff -- a nose
+        // or pod ahead of the wing is body, not wing
+        const float rc = ts.rootChord;
+        const float lfIn = clamp((ts.liftCutoffSweepDeg + 5.0f - fabsf(ts.sweepC4Deg)) / 10.0f,
+                                 0.0f, 1.0f);
+        const float tb = ts.hasBreak ? ts.breakT : 0.5f;
+        const float bc = ts.hasBreak ? ts.breakChord
+                                     : ts.rootChord + (ts.tipChord - ts.rootChord) * tb;
+        const float bLe = tanf(sweep) * tb * (semi - ts.rootHalfWidth);
+        const float lap = clamp(std::min(rc, bLe + bc) - std::max(0.0f, bLe), 0.0f, rc);
+        s.lift = lfIn + (1.0f - lfIn) * lap / std::max(rc, 1e-9f);
+        s.xLift = (lfIn * 0.25f * rc + (1.0f - lfIn) * (std::max(0.0f, bLe) + 0.25f * lap))
+                / std::max(s.lift, 1e-9f);
+      }
       const float ay = fabsf(s.y);
-      s.flapSide = (ay >= ts.elevonInboardY && ay <= ts.elevonOutboardY)
-                 ? (s.y < 0.0f ? 0 : 1) : -1;
+      s.flapFrac = spanCover(ay, dy, ts.elevonInboardY, ts.elevonOutboardY);
+      s.flapSide = (s.flapFrac > 0.0f) ? (s.y < 0.0f ? 0 : 1) : -1;
       mStrips.push_back(s);
     }
-    buildDownwash();
+    buildLattice();
   }
 
-  // z-velocity at (px, py) from a unit vortex segment a->b in the z = 0
-  // plane (Biot-Savart).
-  static float segmentW(float px, float py, float ax, float ay, float bx, float by){
-    const float r0x = bx - ax, r0y = by - ay;
-    const float r1x = px - ax, r1y = py - ay;
-    const float r2x = px - bx, r2y = py - by;
-    const float cr = r1x * r2y - r1y * r2x;
-    const float n1 = sqrtf(r1x * r1x + r1y * r1y), n2 = sqrtf(r2x * r2x + r2y * r2y);
-    if (cr * cr < 1e-12f || n1 < 1e-9f || n2 < 1e-9f) return 0.0f;
-    const float d = r0x * (r1x / n1 - r2x / n2) + r0y * (r1y / n1 - r2y / n2);
-    return cr / (cr * cr) * d / (4.0f * float(M_PI));
-  }
-
-  // Discrete Prandtl lifting line: downwash (aero +z) on the lifting line at
-  // strip i per unit circulation on strip j's horseshoe (bound along the
-  // span, trailing legs aft).  Laid out on the *unswept* planform: the
-  // sections already apply sweep theory, so this adds only the finite-span
-  // downwash.  On the bound line only the trailing legs contribute; the 2D
-  // section curve already carries the bound vortex's own effect.
-  void TailsitterPhysics::buildDownwash(){
-    const size_t n = mStrips.size();
-    const float far = 1000.0f;
-    mDownwash.assign(n * n, 0.0f);
-    float trace = 0.0f;
-    for (size_t i = 0; i < n; i++){
-      const float py = mStrips[i].y;
-      for (size_t j = 0; j < n; j++){
-        const float ay = mStrips[j].y - 0.5f * mStrips[j].dy;
-        const float by = mStrips[j].y + 0.5f * mStrips[j].dy;
-        mDownwash[i * n + j] = segmentW(0.0f, py, -far, ay, 0.0f, ay)
-                             + segmentW(0.0f, py, 0.0f, ay, 0.0f, by)
-                             + segmentW(0.0f, py, 0.0f, by, -far, by);
-      }
-      trace += mDownwash[i * n + i];
+  // (chord, leading edge m aft of the root LE, LE height m up) at |y| = ay,
+  // lofted the way buildStrips lofts the strips
+  void TailsitterPhysics::loft(float ay, float& chord, float& le, float& zUp) const {
+    const auto& ts = mSimState->stateInit.tailsitter;
+    const float semi = 0.5f * ts.span;
+    const float f0 = clamp(ts.rootHalfWidth / semi, 0.0f, 1.0f);
+    const float t = clamp((ay / semi - f0) / std::max(1.0f - f0, 1e-9f), 0.0f, 1.0f);
+    const float sweep = ts.leSweepDeg * float(M_PI) / 180.0f;
+    const float yt = std::max(ay - ts.rootHalfWidth, 0.0f);
+    if (!ts.hasBreak){
+      chord = ts.rootChord + (ts.tipChord - ts.rootChord) * t;
+      le = tanf(sweep) * yt;
+    } else {
+      const float yb = ts.breakT * (semi - ts.rootHalfWidth);
+      chord = piecewise(t, ts.breakT, ts.rootChord, ts.breakChord, ts.tipChord);
+      le = tanf(sweep) * std::min(yt, yb)
+         + tanf(ts.leSweepOuterDeg * float(M_PI) / 180.0f) * std::max(yt - yb, 0.0f);
     }
-    // positive circulation (lift) must wash its own strip down
-    if (trace < 0.0f) for (float& k : mDownwash) k = -k;
+    zUp = piecewise(t, ts.hasBreak ? ts.breakT : 0.5f, 0.0f, ts.zBreak, ts.zTip);
+  }
+
+  // velocity at p from a unit vortex segment a -> b (Biot-Savart, right-hand
+  // rule), zero on the segment's line
+  static void segmentVel(const double p[3], const double a[3], const double b[3], double out[3]){
+    const double r1[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]};
+    const double r2[3] = {p[0] - b[0], p[1] - b[1], p[2] - b[2]};
+    const double r0[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    const double cx[3] = {r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2],
+                          r1[0] * r2[1] - r1[1] * r2[0]};
+    const double c2 = cx[0] * cx[0] + cx[1] * cx[1] + cx[2] * cx[2];
+    const double n1 = sqrt(r1[0] * r1[0] + r1[1] * r1[1] + r1[2] * r1[2]);
+    const double n2 = sqrt(r2[0] * r2[0] + r2[1] * r2[1] + r2[2] * r2[2]);
+    out[0] = out[1] = out[2] = 0.0;
+    if (c2 < 1e-14 || n1 < 1e-9 || n2 < 1e-9) return;
+    double k = 0.0;
+    for (int i = 0; i < 3; i++) k += r0[i] * (r1[i] / n1 - r2[i] / n2);
+    k /= 4.0 * M_PI * c2;
+    for (int i = 0; i < 3; i++) out[i] = cx[i] * k;
+  }
+
+  // The strip's untwisted section frame: s-hat along the c/4 line outboard,
+  // the normal (down) perpendicular to it and to body x, the chord both
+  static void stripFrame(float lam, float gam, float side, vec3& sHat, vec3& zDown, vec3& cFlat){
+    const float tl = tanf(lam), tg = tanf(gam);
+    sHat = vec3{-tl, side, -tg} * (1.0f / sqrtf(1.0f + tl * tl + tg * tg));
+    const float nyz = sqrtf(sHat[1] * sHat[1] + sHat[2] * sHat[2]);
+    zDown = vec3{0.0f, -sHat[2], sHat[1]} * (side / nyz);
+    cFlat = cross(sHat, zDown) * side;
+  }
+
+  // The vortex lattice (sim/wing_jax.py _lattice): VLM_CHORD horseshoes per
+  // strip, the elevon hinge a panel edge, bound legs at the panel quarter
+  // chord, flow tangency at three quarters, legs trailing along -x.  The
+  // influence matrix (on each strip's untwisted normal) depends only on the
+  // planform, so it is inverted here, once, in double precision; a physics
+  // step is then matrix-vector products.
+  void TailsitterPhysics::buildLattice(){
+    const auto& ts = mSimState->stateInit.tailsitter;
+    const int n = (int)mStrips.size();
+    const int N = n * VLM_CHORD;
+    double edges[VLM_CHORD + 1];
+    for (int k = 0; k <= VLM_FRONT; k++) edges[k] = ts.xHinge * k / double(VLM_FRONT);
+    for (int k = 1; k <= VLM_AFT; k++)
+      edges[VLM_FRONT + k] = ts.xHinge + (1.0 - ts.xHinge) * k / double(VLM_AFT);
+    double xb[VLM_CHORD], xc[VLM_CHORD];
+    for (int k = 0; k < VLM_CHORD; k++){
+      const double d = edges[k + 1] - edges[k];
+      xb[k] = edges[k] + 0.25 * d;
+      xc[k] = edges[k] + 0.75 * d;
+    }
+    auto pt = [&](float y, double xi, double out[3]){
+      float c, le, z;
+      loft(fabsf(y), c, le, z);
+      out[0] = ts.cgX - (le + xi * c);
+      out[1] = y;
+      out[2] = ts.cgZ - z;
+    };
+    std::vector<double> A(3 * N), B(3 * N), P(3 * N), Na(3 * N), TEa(3 * N), TEb(3 * N);
+    mVlmP.assign(N, vec3{0, 0, 0});
+    mVlmSlope.assign(N, 0.0f);
+    mVlmFlap.assign(N, 0);
+    for (int i = 0; i < n; i++){
+      const Strip& s = mStrips[i];
+      vec3 sHat, zDown, cFlat;
+      stripFrame(s.lam, s.gam, s.y > 0.0f ? 1.0f : -1.0f, sHat, zDown, cFlat);
+      for (int k = 0; k < VLM_CHORD; k++){
+        const int j = i * VLM_CHORD + k;
+        pt(s.y - 0.5f * s.dy, xb[k], &A[3 * j]);
+        pt(s.y + 0.5f * s.dy, xb[k], &B[3 * j]);
+        pt(s.y, xc[k], &P[3 * j]);
+        pt(s.y - 0.5f * s.dy, 1.0, &TEa[3 * j]);
+        pt(s.y + 0.5f * s.dy, 1.0, &TEb[3 * j]);
+        for (int c = 0; c < 3; c++) Na[3 * j + c] = zDown[c];
+        mVlmP[j] = vec3{float(P[3 * j]), float(P[3 * j + 1]), float(P[3 * j + 2])};
+        // slope of the drawn camber line (airfoil_model.camber_line)
+        const double th = acos(std::min(1.0, std::max(-1.0, 1.0 - 2.0 * xc[k])));
+        mVlmSlope[j] = float(atan(s.a1 * cos(th) + s.a2 * cos(2.0 * th) + s.a2 / 3.0));
+        mVlmFlap[j] = k >= VLM_FRONT;
+      }
+    }
+    // influence: normal velocity at point i per unit circulation on j
+    std::vector<double> aic(size_t(N) * N), inv(size_t(N) * N, 0.0);
+    const double far = 1000.0;
+    for (int i = 0; i < N; i++){
+      for (int j = 0; j < N; j++){
+        const double* a = &A[3 * j];
+        const double* b = &B[3 * j];
+        const double af[3] = {a[0] - far, a[1], a[2]}, bf[3] = {b[0] - far, b[1], b[2]};
+        double v1[3], v2[3], v3[3];
+        segmentVel(&P[3 * i], af, a, v1);
+        segmentVel(&P[3 * i], a, b, v2);
+        segmentVel(&P[3 * i], b, bf, v3);
+        double dn = 0.0;
+        for (int c = 0; c < 3; c++) dn += (v1[c] + v2[c] + v3[c]) * Na[3 * i + c];
+        aic[size_t(i) * N + j] = dn;
+      }
+      inv[size_t(i) * N + i] = 1.0;
+    }
+    // Gauss-Jordan with partial pivoting
+    for (int c = 0; c < N; c++){
+      int piv = c;
+      for (int r = c + 1; r < N; r++)
+        if (fabs(aic[size_t(r) * N + c]) > fabs(aic[size_t(piv) * N + c])) piv = r;
+      if (piv != c)
+        for (int k = 0; k < N; k++){
+          std::swap(aic[size_t(c) * N + k], aic[size_t(piv) * N + k]);
+          std::swap(inv[size_t(c) * N + k], inv[size_t(piv) * N + k]);
+        }
+      const double d = aic[size_t(c) * N + c];
+      for (int k = 0; k < N; k++){ aic[size_t(c) * N + k] /= d; inv[size_t(c) * N + k] /= d; }
+      for (int r = 0; r < N; r++){
+        if (r == c) continue;
+        const double f = aic[size_t(r) * N + c];
+        if (f == 0.0) continue;
+        for (int k = 0; k < N; k++){
+          aic[size_t(r) * N + k] -= f * aic[size_t(c) * N + k];
+          inv[size_t(r) * N + k] -= f * inv[size_t(c) * N + k];
+        }
+      }
+    }
+    mVlmInv = inv;
+    // G = inv E (strip sums of columns), H = E^T G
+    std::vector<double> G(size_t(N) * n, 0.0);
+    for (int r = 0; r < N; r++)
+      for (int c = 0; c < N; c++) G[size_t(r) * n + c / VLM_CHORD] += inv[size_t(r) * N + c];
+    mVlmG = G;
+    mVlmH.assign(size_t(n) * n, 0.0);
+    for (int s = 0; s < n; s++)
+      for (int k = 0; k < VLM_CHORD; k++)
+        for (int c = 0; c < n; c++)
+          mVlmH[size_t(s) * n + c] += G[size_t(s * VLM_CHORD + k) * n + c];
+    // 2D reference row: w with a2d^T w = 1, a2d_ij = 1 / (2 pi (xc_i - xb_j))
+    {
+      double m[VLM_CHORD][VLM_CHORD + 1];
+      for (int i = 0; i < VLM_CHORD; i++){
+        for (int j = 0; j < VLM_CHORD; j++) m[i][j] = 1.0 / (2.0 * M_PI * (xc[j] - xb[i]));
+        m[i][VLM_CHORD] = 1.0;
+      }
+      for (int c = 0; c < VLM_CHORD; c++){
+        int piv = c;
+        for (int r = c + 1; r < VLM_CHORD; r++) if (fabs(m[r][c]) > fabs(m[piv][c])) piv = r;
+        for (int k = 0; k <= VLM_CHORD; k++) std::swap(m[c][k], m[piv][k]);
+        for (int r = 0; r < VLM_CHORD; r++){
+          if (r == c) continue;
+          const double f = m[r][c] / m[c][c];
+          for (int k = 0; k <= VLM_CHORD; k++) m[r][k] -= f * m[c][k];
+        }
+      }
+      for (int i = 0; i < VLM_CHORD; i++) mVlmW2d[i] = float(m[i][VLM_CHORD] / m[i][i]);
+    }
+    // the trailing legs' run over the wing: in from the TE at the a edge,
+    // out to the TE at the b edge
+    mVlmLa.assign(N, vec3{0, 0, 0}); mVlmMa = mVlmLa; mVlmLb = mVlmLa; mVlmMb = mVlmLa;
+    for (int j = 0; j < N; j++){
+      for (int c = 0; c < 3; c++){
+        mVlmLa[j][c] = float(A[3 * j + c] - TEa[3 * j + c]);
+        mVlmMa[j][c] = float(0.5 * (A[3 * j + c] + TEa[3 * j + c]));
+        mVlmLb[j][c] = float(TEb[3 * j + c] - B[3 * j + c]);
+        mVlmMb[j][c] = float(0.5 * (B[3 * j + c] + TEb[3 * j + c]));
+      }
+    }
   }
 
 
@@ -300,17 +487,20 @@ namespace SimITL{
     const float ae = alphaEffRad;
     const float sgn = (ae >= 0.0f) ? 1.0f : -1.0f;
     const float aAbs = fabsf(ae);
+    // profile drag grows with thickness (cd0FormFactor = 1)
+    auto ff = [](float tc){ return 1.0f + 2.7f * tc + 100.0f * tc * tc * tc * tc; };
+    const float cd0 = ts.cd0 * (1.0f + ts.cd0FormFactor * (ff(s.tc) / ff(ts.cd0TcRef) - 1.0f));
 
     // no Cl^2/(pi A e) term: induced drag comes from the lifting line (each
     // strip's lift is tilted back by its induced angle)
     if (aAbs <= aS){
       cl = slope * ae;
-      cd = ts.cd0;
+      cd = cd0;
     } else {
       // flat-plate post-stall: attached Cl_s continued as a scaled sin(2a),
       // Cd blended from its stall value to CDmax at 90 deg and back down.
       const float clS = clMax;                    // CL at stall (signed below)
-      const float cdS = ts.cd0;
+      const float cdS = cd0;
       // Viterna-Corrigan: flat-plate 1/2 Cdmax sin 2a plus a term that
       // matches cl_s at the stall angle and decays (cl used to be
       // cl_s sin 2a / sin 2a_s, peaking ~3x cl_s at 45 deg)
@@ -335,6 +525,12 @@ namespace SimITL{
                                         vec3& outForceAero,
                                         vec3& outMomentAero) const {
     const auto& ts = mSimState->stateInit.tailsitter;
+    // the share of the flap's Cl_max shift a section keeps: 1 to its stall,
+    // 0 flapPostFadeDeg past it (sim/wing_jax.py flap_fade)
+    const double fadeRad = double(ts.flapPostFadeDeg) * M_PI / 180.0;
+    auto flapFade = [fadeRad](double aC, double aS){
+      return std::min(std::max(1.0 - (fabs(aC) - aS) / fadeRad, 0.0), 1.0);
+    };
 
     // aero axes in world = sim basis * M^T
     const mat3 basisA = basis * transpose(SIM_TO_AERO);
@@ -348,8 +544,8 @@ namespace SimITL{
 
     // --- pass 1: per-strip flow and section parameters ----------------------
     struct StripFlow {
-      vec3 cHat, sHat, nHat;
-      float vs, v2, vn, alpha, shift, flapM, flapCd, clMax;
+      vec3 cHat, sHat, nHat, zDown, cFlat;
+      float vs, v2, vn, alpha, shift, kf, flapM, flapCd, clMax, wash, dEff;
       bool reversed;
     };
     const size_t n = mStrips.size();
@@ -358,16 +554,19 @@ namespace SimITL{
       const Strip& s = mStrips[k];
       StripFlow& q = st[k];
       // strip quarter-chord point relative to CG, aerospace frame
-      const vec3 r{ts.cgX - (s.leX + 0.25f * s.chord), s.y, 0.0f};
+      const vec3 r{ts.cgX - (s.leX + 0.25f * s.chord), s.y, ts.cgZ - s.zUp};
       vec3 v = vA + cross(wA, r);
 
       // slipstream: strips inside the wash of either prop get the induced
       // axial increment on their forward component
       const float ay = fabsf(s.y);
-      if (fabsf(ay - ts.motorY) <= halfWash){
+      q.wash = 0.0f;
+      const float washFrac = spanCover(ay, s.dy, ts.motorY - halfWash, ts.motorY + halfWash);
+      if (washFrac > 0.0f){
         const int mi = (s.y > 0.0f) ? 0 : 1; // {right, left}
         const float w = inducedVelocity(thrustN[mi], v[0], diskArea);
-        v[0] += ts.slipstreamDevelopment * 2.0f * w;
+        q.wash = washFrac * ts.slipstreamDevelopment * 2.0f * w;
+        v[0] += q.wash;
       }
 
       // Simple sweep theory: the section sees the flow perpendicular to the
@@ -378,11 +577,20 @@ namespace SimITL{
       // section (|y| < rootHalfWidth) is unswept.
       const float lam = s.lam;
       const float side = (s.y > 0.0f) ? 1.0f : -1.0f;
-      q.sHat = vec3{-sinf(lam), side * cosf(lam), 0.0f};  // along the c/4 line, outboard
+      // s-hat along the c/4 line, outboard, raised by the panel's dihedral;
+      // the untwisted section normal (down) perpendicular to it and to body
+      // x, the chord perpendicular to both.  Flat: (cos lam, +-sin lam, 0)
+      // and straight down.  Dihedral tilts the normal outboard, so sideslip
+      // loads the two halves unequally in roll.
+      const float tl = tanf(lam), tg = tanf(s.gam);
+      q.sHat = vec3{-tl, side, -tg} * (1.0f / sqrtf(1.0f + tl * tl + tg * tg));
+      const float nyz = sqrtf(q.sHat[1] * q.sHat[1] + q.sHat[2] * q.sHat[2]);
+      const vec3 zDown = vec3{0.0f, -q.sHat[2], q.sHat[1]} * (side / nyz);
       // Geometric twist turns the section about s-hat: chord forward and
       // up for nose-up incidence, normal (down) turned with it
-      const vec3 cFlat{cosf(lam), side * sinf(lam), 0.0f};
-      const vec3 zDown{0.0f, 0.0f, 1.0f};
+      const vec3 cFlat = cross(q.sHat, zDown) * side;
+      q.zDown = zDown;
+      q.cFlat = cFlat;
       const float ct = cosf(s.twist), stw = sinf(s.twist);
       q.cHat = cFlat * ct - zDown * stw;                   // chordwise, forward
       q.nHat = cFlat * stw + zDown * ct;                   // section normal, down
@@ -404,11 +612,16 @@ namespace SimITL{
       float deltaRad = 0.0f;
       float flapLiftSlope = 0.0f;
       float flapMomentSlope = 0.0f;
+      float eff = 0.0f;
       if (s.flapSide >= 0){
         const float deg = elevonDefl[s.flapSide];
+        // effective over actual deflection: full to the stall, each degree
+        // past it worth exp(-excess / width), so the moment keeps growing
+        const float wid = ts.flapSaturationDeg - ts.flapStallDeg;
         const float excess = std::max(fabsf(deg) - ts.flapStallDeg, 0.0f);
-        const float eff = ts.flapEffectiveness
-                        * expf(-excess / (ts.flapSaturationDeg - ts.flapStallDeg));
+        const float lost = excess - wid * (1.0f - expf(-excess / wid));
+        eff = s.flapFrac * ts.flapEffectiveness
+            * (1.0f - lost / std::max(fabsf(deg), ts.flapStallDeg));
         deltaRad = deg * float(M_PI) / 180.0f;
         if (!q.reversed){
           const float th = acosf(clamp(1.0f - 2.0f * ts.xHinge,
@@ -424,69 +637,98 @@ namespace SimITL{
       // The section flow is normal to the c/4 line (dynamic pressure x
       // cos^2 of the c/4 sweep), but the elevon rotates about its own hinge,
       // whose effectiveness goes as cos^2 of the hinge sweep: rescale.
+      float hingeScale = 1.0f;
       if (s.flapSide >= 0 && lam != 0.0f){
         const float ch = cosf(s.lamHinge) / cosf(lam);
-        flapLiftSlope *= ch * ch;
-        flapMomentSlope *= ch * ch;
+        hingeScale = ch * ch;
+        flapLiftSlope *= hingeScale;
+        flapMomentSlope *= hingeScale;
       }
-      const float alphaL0 = q.reversed ? 0.0f : -0.5f * s.a1;
+      // the elevon's turn of its panels in the lattice, through the same
+      // effectiveness and hinge-sweep factors
+      q.dEff = (s.flapSide >= 0) ? eff * hingeScale * deltaRad : 0.0f;
+      // zero-lift angle against the drawn chord line (LE to TE)
+      const float alphaL0 = q.reversed ? 0.0f : -0.5f * s.a1 + s.a2 / 3.0f;
       // elevon as an equivalent incidence shift, so stall carries over
       q.shift = flapLiftSlope * deltaRad / (2.0f * float(M_PI)) - alphaL0;
+      // the flap's share that shifts the lift curve (Cl_max) rather than
+      // the incidence (airfoil_model.FLAP_CLMAX_KEEP)
+      q.kf = q.reversed ? 0.0f
+           : ts.flapClmaxKeep * flapLiftSlope * deltaRad / (2.0f * float(M_PI));
       q.flapM = flapMomentSlope * deltaRad;
       // profile drag of a deflected plain flap, either direction (the
       // separated hinge region); a reversed-flow section gets none
       const float sd = sinf(deltaRad);
       q.flapCd = (s.flapSide >= 0 && !q.reversed)
-               ? ts.flapDragK * (1.0f - ts.xHinge) * sd * sd : 0.0f;
+               ? s.flapFrac * ts.flapDragK * (1.0f - ts.xHinge) * sd * sd : 0.0f;
       const float re = TS_RHO * q.vn * s.chord / TS_MU;
       q.clMax = clMaxFor(s, re);
     }
 
-    // --- pass 2: lifting line --------------------------------------------------
-    // One linear solve for the circulation: gamma_i = 1/2 c_i 2pi (vfl_i
-    // alpha_c,i - (K gamma)_i), with each strip's angle clamped to its stall
-    // angle.  Exact lifting line in attached flow; in stall the downwash is
-    // that of stall-level lift (a nonlinear post-stall lifting line has
-    // multiple solutions and Newton wanders between them).  Reversed-flow
-    // strips carry no circulation.  vfl = max(Vn, 0.5).
-    std::vector<float> gamma(n, 0.0f), aInd(n, 0.0f), vfl(n), A(n * n, 0.0f);
+    // --- pass 2: vortex lattice ------------------------------------------------
+    // Right-hand side: the onset flow (body motion, rotation, prop wash)
+    // through each panel turned by twist, camber slope and the effective
+    // elevon.  The lattice gives each strip's circulation and so its
+    // effective angle; stalled, reversed and non-lifting strips are
+    // "decambered" until they carry what their section can, and the section
+    // sees its geometric angle less the induced angle that leaves.  Step
+    // for step sim/wing_jax.py flow().
+    const int N = int(n) * VLM_CHORD;
+    std::vector<double> rhs(N), gfull(N, 0.0), gam0(n, 0.0), a2d(n, 0.0), vfl(n),
+                        g2a(n), aS(n), dal(n, 0.0), tmp(n);
+    std::vector<float> aInd(n, 0.0f);
     for (size_t i = 0; i < n; i++){
-      vfl[i] = std::max(st[i].vn, 0.5f);
-      A[i * n + i] = 1.0f;
-      if (st[i].reversed) continue;
-      const float aS = st[i].clMax / (2.0f * float(M_PI));
-      const float aC = clamp(st[i].alpha + st[i].shift, -aS, aS);
-      const float g = 0.5f * mStrips[i].chord * 2.0f * float(M_PI);
-      for (size_t j = 0; j < n; j++) A[i * n + j] += g * mDownwash[i * n + j];
-      gamma[i] = g * vfl[i] * aC;                      // right-hand side
-    }
-    // Gaussian elimination with partial pivoting: A gamma = rhs, in place
-    for (size_t c = 0; c < n; c++){
-      size_t piv = c;
-      for (size_t r2 = c + 1; r2 < n; r2++)
-        if (fabsf(A[r2 * n + c]) > fabsf(A[piv * n + c])) piv = r2;
-      if (piv != c){
-        for (size_t k2 = 0; k2 < n; k2++) std::swap(A[c * n + k2], A[piv * n + k2]);
-        std::swap(gamma[c], gamma[piv]);
-      }
-      const float d = A[c * n + c];
-      for (size_t r2 = c + 1; r2 < n; r2++){
-        const float f = A[r2 * n + c] / d;
-        if (f == 0.0f) continue;
-        for (size_t k2 = c; k2 < n; k2++) A[r2 * n + k2] -= f * A[c * n + k2];
-        gamma[r2] -= f * gamma[c];
+      const Strip& s = mStrips[i];
+      const StripFlow& q = st[i];
+      vfl[i] = std::max(q.vn, 0.5f);
+      const double tl = tan(double(s.lam)), tg = tan(double(s.gam));
+      g2a[i] = sqrt(1.0 + tl * tl + tg * tg) * cos(double(s.gam)) / (M_PI * vfl[i] * s.chord);
+      aS[i] = q.clMax / (2.0 * M_PI);
+      for (int k = 0; k < VLM_CHORD; k++){
+        const int j = int(i) * VLM_CHORD + k;
+        vec3 pv = vA + cross(wA, mVlmP[j]);
+        pv[0] += q.wash;
+        const double th = double(s.twist) - mVlmSlope[j] + (mVlmFlap[j] ? q.dEff : 0.0f);
+        const vec3 nrm = q.cFlat * float(sin(th)) + q.zDown * float(cos(th));
+        rhs[j] = double(pv[0]) * nrm[0] + double(pv[1]) * nrm[1] + double(pv[2]) * nrm[2];
       }
     }
-    for (size_t c = n; c-- > 0;){
-      float acc = gamma[c];
-      for (size_t k2 = c + 1; k2 < n; k2++) acc -= A[c * n + k2] * gamma[k2];
-      gamma[c] = acc / A[c * n + c];
+    for (int r = 0; r < N; r++){
+      double acc = 0.0;
+      const double* row = &mVlmInv[size_t(r) * N];
+      for (int c = 0; c < N; c++) acc += row[c] * rhs[c];
+      gfull[r] = acc;
+      gam0[r / VLM_CHORD] += acc;
     }
     for (size_t i = 0; i < n; i++){
-      if (st[i].reversed) continue;
-      float w = 0.0f;
-      for (size_t j = 0; j < n; j++) w += mDownwash[i * n + j] * gamma[j];
-      aInd[i] = w / vfl[i];
+      double acc = 0.0;
+      for (int k = 0; k < VLM_CHORD; k++) acc += rhs[i * VLM_CHORD + k] * mVlmW2d[k];
+      a2d[i] = acc / (M_PI * vfl[i]);
+    }
+    // Stall: clip each strip's 2D input at its section's stall angle (all
+    // of it when reversed; the share it keeps past the lift cutoff or on a
+    // nose) and let the lattice carry the rest -- the lifting line's
+    // "stall-level downwash", forward, no iteration (sim/wing_jax.py)
+    for (size_t i = 0; i < n; i++){
+      const double aC = double(st[i].alpha) + st[i].shift - st[i].kf;
+      const double kept = st[i].reversed ? 0.0
+                        : mStrips[i].lift * (std::min(std::max(aC, -aS[i]), aS[i])
+                                             + st[i].kf * flapFade(aC, aS[i]));
+      dal[i] = a2d[i] - kept;
+      tmp[i] = vfl[i] * dal[i];
+    }
+    for (size_t i = 0; i < n; i++){
+      double acc = 0.0;
+      for (size_t c = 0; c < n; c++) acc += mVlmH[i * n + c] * tmp[c];
+      const double a3d = (gam0[i] - acc) * g2a[i];
+      // induced angle: what the 3D flow takes off the capped 2D angle
+      aInd[i] = st[i].reversed ? 0.0f : float((a2d[i] - dal[i]) - a3d);
+    }
+    // every panel's circulation, stall correction included (trailing legs)
+    for (int r = 0; r < N; r++){
+      double acc = 0.0;
+      for (size_t c = 0; c < n; c++) acc += mVlmG[size_t(r) * n + c] * tmp[c];
+      gfull[r] -= acc;
     }
 
     // --- pass 3: forces, lift perpendicular to the downwashed inflow --------
@@ -497,16 +739,20 @@ namespace SimITL{
       const Strip& s = mStrips[k];
       const StripFlow& q = st[k];
       const float aFlow = q.alpha - aInd[k];
-      if (q.reversed || fabsf(aFlow + q.shift) > q.clMax / (2.0f * float(M_PI)))
+      const float aC = aFlow + q.shift - q.kf;
+      const float aSk = q.clMax / (2.0f * float(M_PI));
+      if (q.reversed || fabsf(aC) > aSk)
         mStalled[s.y < 0.0f ? 0 : 1]++;
       Strip sc = s;
       sc.clMax = q.clMax;
       float cl, cd, cm;
-      sectionClCdCm(sc, aFlow + q.shift, cl, cd, cm);
+      sectionClCdCm(sc, aC, cl, cd, cm);
+      cl += 2.0f * float(M_PI) * q.kf * float(flapFade(aC, aSk));
+      cl *= s.lift;
       cd += q.flapCd;
-      cm = q.reversed ? 0.0f : cm + q.flapM;
+      cm = q.reversed ? 0.0f : (cm + q.flapM) * s.lift;
       const float qd = 0.5f * TS_RHO * q.v2;
-      const float dA = s.chord * s.dy;
+      const float dA = s.chord * s.dy / cosf(s.gam);    // along the panel
       // lift perpendicular to the relative wind (-cos a, -sin a in the
       // section plane): (+sin a, -cos a), mirrored for reversed flow; drag
       // along the wind.  (The model used to have -sin a in the lift term,
@@ -517,12 +763,54 @@ namespace SimITL{
       const vec3 dDir = q.cHat * (-ca * xs) + q.nHat * (-sa);
       // spanwise skin friction: half the profile drag coefficient
       const vec3 fSpan = q.sHat * (-0.5f * TS_RHO * fabsf(q.vs) * q.vs * 0.5f * ts.cd0 * dA);
-      const vec3 fStrip = fDir * (qd * dA * cl) + dDir * (qd * dA * cd) + fSpan;
+      const vec3 fLift = fDir * (qd * dA * cl);
+      const vec3 fDrag = dDir * (qd * dA * cd) + fSpan;
+      const vec3 fStrip = fLift + fDrag;
       const float xa = q.reversed ? 0.75f : 0.25f;
-      const vec3 rf{ts.cgX - (s.leX + xa * s.chord), s.y, 0.0f};
+      const vec3 rf{ts.cgX - (s.leX + xa * s.chord), s.y, ts.cgZ - s.zUp};
       F = F + fStrip;
-      M = M + cross(rf, fStrip);
-      M[1] += qd * s.chord * s.chord * s.dy * cm; // nose-up positive, aero y
+      // lift at the lifting part's quarter chord, drag on the whole section
+      const vec3 rl{q.reversed ? rf[0] : ts.cgX - s.xLift, rf[1], rf[2]};
+      M = M + cross(rl, fLift) + cross(rf, fDrag);
+      M[1] += qd * s.chord * dA * cm; // nose-up positive, aero y
+    }
+
+    // Kutta-Joukowski on the trailing legs' run over the wing: the air
+    // crossing them in sideslip or yaw makes force where the circulation
+    // steps from strip to strip (sim/wing_jax.py)
+    for (size_t i = 0; i < n; i++){
+      for (int k = 0; k < VLM_CHORD; k++){
+        const int j = int(i) * VLM_CHORD + k;
+        vec3 air = (vA + cross(wA, mVlmP[j])) * -1.0f;
+        air[0] -= st[i].wash;
+        const vec3 fa = cross(air, mVlmLa[j] * float(gfull[j])) * TS_RHO;
+        const vec3 fb = cross(air, mVlmLb[j] * float(gfull[j])) * TS_RHO;
+        F = F + fa + fb;
+        M = M + cross(mVlmMa[j], fa) + cross(mVlmMb[j], fb);
+      }
+    }
+
+    // parasitic drag of the non-wing parts, at the CG against the airspeed
+    {
+      const float sp = sqrtf(dot(vA, vA));
+      F = F - vA * (0.5f * TS_RHO * sp * ts.parasiteCdA);
+    }
+
+    // vertical fins: flat plates in the x-z plane (sim/wing_model.py)
+    for (int i = 0; i < std::min<int>(ts.numFins, 2); i++){
+      const vec3 r{ts.finX[i], 0.0f, ts.finZ[i]};
+      const vec3 v = vA + cross(wA, r);
+      const float ar = ts.finAspect[i];
+      const float a = 2.0f * float(M_PI) * ar / (2.0f + sqrtf(ar * ar + 4.0f));
+      const float b = atan2f(v[1], fabsf(v[0]) + 1e-6f);
+      const float sb = sinf(b), cb = cosf(b);
+      const float cn = a * sb * cb + 1.2f * sb * fabsf(sb);
+      const float qS = 0.5f * TS_RHO * (v[0] * v[0] + v[1] * v[1]) * ts.finArea[i];
+      // both faces' skin friction, along the chord
+      const vec3 f{-0.5f * TS_RHO * fabsf(v[0]) * v[0] * 2.0f * ts.cd0 * ts.finArea[i],
+                   -qS * cn, 0.0f};
+      F = F + f;
+      M = M + cross(r, f);
     }
 
     outForceAero = F;
@@ -595,8 +883,8 @@ namespace SimITL{
     // prop disk stations, aerospace frame {right, left}
     const float motorXAero = ts.cgX - ts.motorXAft; // x_a forward from CG
     const vec3 motorArm[2] = {
-      {motorXAero,  ts.motorY, ts.motorZ},
-      {motorXAero, -ts.motorY, ts.motorZ},
+      {motorXAero,  ts.motorY, ts.motorZ + ts.cgZ},
+      {motorXAero, -ts.motorY, ts.motorZ + ts.cgZ},
     };
 
     float resTorqueX = 0.0f;
@@ -638,31 +926,51 @@ namespace SimITL{
       const float I0 = init.motorI0[i];
 
       const float mTorque = tsMotorTorque(volts, m.rpm, kV, R, I0);
-      const float current = tsMotorCurrent(mTorque, kV);
+      // winding current: the torque-producing part plus the no-load current
+      // the friction torque costs (tsMotorTorque subtracts it from torque)
+      const float current = tsMotorCurrent(mTorque, kV)
+                          + (fabsf(m.rpm) > 1.0f ? (m.rpm > 0.0f ? I0 : -I0) : 0.0f);
 
       // prop axial force: same quadratic form as Physics::propThrust, i.e.
       // T = a rpm^2 + b rpm with b falling linearly with inflow (thrust
       // coefficient linear in advance ratio).  Not clamped at zero: above
       // its pitch speed the prop brakes, and its torque reverses so the
       // airflow drives it (windmilling).
-      const float propF = init.propThrustFactor.x * vel * vel +
-                          init.propThrustFactor.y * vel +
-                          init.propThrustFactor.z;
-      const float maxRpm = std::max(init.propMaxRpm, 0.01f);
-      const float a = init.propAFactor;
-      const float b = (propF - a * maxRpm * maxRpm) / maxRpm;
-      const float tLin = (b * m.rpm + a * m.rpm * m.rpm) * ts.thrustScale;
-      const float pTorque = tLin * init.propTorqueFactor;
+      float thrust, pTorque, kPropC = 0.0f;
+      float a = 0.0f, b = 0.0f;
+      if (ts.hasPropCoeffs){
+        // C_T(J), C_P(J) quadratics, expanded so a stopped prop (n -> 0)
+        // stays finite: its c2 V^2 term is the stopped/windmilling prop's
+        // drag, and past the zero-thrust J the prop brakes and is driven
+        const float D = ts.propDiameter;
+        const float n = m.rpm / 60.0f;
+        const float vd = vel / D;
+        const float D4 = D * D * D * D;
+        thrust = TS_RHO * D4 * (ts.propCt[0] * n * n + ts.propCt[1] * n * vd
+                                + ts.propCt[2] * vd * vd) * ts.thrustScale;
+        const float qk = TS_RHO * D4 * D / (2.0f * float(M_PI)) * ts.thrustScale;
+        pTorque = qk * (ts.propCp[0] * n * n + ts.propCp[1] * n * vd + ts.propCp[2] * vd * vd);
+        kPropC = qk * (2.0f * ts.propCp[0] * n + ts.propCp[1] * vd) / 60.0f;   // dQ/drpm
+      } else {
+        const float propF = init.propThrustFactor.x * vel * vel +
+                            init.propThrustFactor.y * vel +
+                            init.propThrustFactor.z;
+        const float maxRpm = std::max(init.propMaxRpm, 0.01f);
+        a = init.propAFactor;
+        b = (propF - a * maxRpm * maxRpm) / maxRpm;
+        const float tLin = (b * m.rpm + a * m.rpm * m.rpm) * ts.thrustScale;
+        pTorque = tLin * init.propTorqueFactor;
 
-      // That form gives no force at rpm 0 whatever the airspeed.  A stopped
-      // prop is a drag plate: blend in its drag, full at rpm 0 and gone by
-      // the rpm where the linear thrust crosses zero.
-      float thrust = tLin;
-      const float rpmZero = (a > 0.0f) ? -b / a : 0.0f;
-      if (vel > 0.0f && rpmZero > 0.0f){
-        const float f = clamp(1.0f - m.rpm / rpmZero, 0.0f, 1.0f);
-        const float diskArea = 0.25f * float(M_PI) * ts.propDiameter * ts.propDiameter;
-        thrust -= 0.5f * TS_RHO * vel * vel * diskArea * ts.propStoppedCd * f * f;
+        // That form gives no force at rpm 0 whatever the airspeed.  A stopped
+        // prop is a drag plate: blend in its drag, full at rpm 0 and gone by
+        // the rpm where the linear thrust crosses zero.
+        thrust = tLin;
+        const float rpmZero = (a > 0.0f) ? -b / a : 0.0f;
+        if (vel > 0.0f && rpmZero > 0.0f){
+          const float f = clamp(1.0f - m.rpm / rpmZero, 0.0f, 1.0f);
+          const float diskArea = 0.25f * float(M_PI) * ts.propDiameter * ts.propDiameter;
+          thrust -= 0.5f * TS_RHO * vel * vel * diskArea * ts.propStoppedCd * f * f;
+        }
       }
 
       // rpm step, implicit in the motor's back-EMF and the prop load (the
@@ -672,7 +980,8 @@ namespace SimITL{
       const float rpmPerNms = 60.0f / (2.0f * float(M_PI)) / J;   // rpm/s per N m
       const float kMotor = 8.3f / (std::max(kV, 0.0001f) * std::max(kV, 0.0001f)
                                    * std::max(R, 0.0001f));
-      const float kProp = (b + 2.0f * a * m.rpm) * ts.thrustScale * init.propTorqueFactor;
+      const float kProp = ts.hasPropCoeffs ? kPropC
+                        : (b + 2.0f * a * m.rpm) * ts.thrustScale * init.propTorqueFactor;
       const float k = std::max(kMotor + kProp, 0.0f);              // -d(net)/d(rpm)
       const float h = static_cast<float>(dt);
       m.rpm += netTorque * rpmPerNms * h / (1.0f + rpmPerNms * k * h);
@@ -716,6 +1025,7 @@ namespace SimITL{
       batteryCurrent += fabsf(mSimState->motorsState[i].current)
                       * clamp(motorPwm(i), 0.0f, 1.0f);
     }
+    batteryCurrent += mSimState->stateInit.tailsitter.avionicsCurrent;
     double currentmAs = batteryCurrent / 3.6;
     const double mAMin = std::min(0.2, 0.5 /
         std::max(bat.batVoltageSag, 0.01f));
@@ -774,8 +1084,8 @@ namespace SimITL{
     // thrust force along +x_a plus its moment arms
     const float motorXAero = ts.cgX - ts.motorXAft;
     const vec3 motorArm[2] = {
-      {motorXAero,  ts.motorY, ts.motorZ},
-      {motorXAero, -ts.motorY, ts.motorZ},
+      {motorXAero,  ts.motorY, ts.motorZ + ts.cgZ},
+      {motorXAero, -ts.motorY, ts.motorZ + ts.cgZ},
     };
     for (int i = 0; i < 2; i++){
       const vec3 fT{thrust[i], 0.0f, 0.0f};

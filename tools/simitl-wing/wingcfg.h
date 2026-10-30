@@ -25,6 +25,7 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
   auto& ts = s.tailsitter;
   ts.mass             = (float)j.get("mass").asNumber(0.08);
   ts.cgX              = (float)j.get("cgX").asNumber(0.0);
+  ts.cgZ              = (float)j.get("cgZ").asNumber(0.0);
 
   if (j.has("inertia")) {
     auto I = j.get("inertia");
@@ -48,6 +49,11 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
   ts.camberBlendExponent = (float)j.get("camberBlendExponent").asNumber(1.0);
   ts.thicknessRatioRoot = (float)j.get("thicknessRatioRoot").asNumber(0.09);
   ts.thicknessRatioTip  = (float)j.get("thicknessRatioTip").asNumber(0.09);
+  ts.twistRootDeg     = (float)j.get("twistRootDeg").asNumber(0.0);
+  ts.zTip             = (float)j.get("tipZ").asNumber(0.0);
+  // straight-line defaults for a wing without a break (see wing_model.Params)
+  ts.twistBreakDeg    = ts.twistRootDeg + (ts.twistTipDeg - ts.twistRootDeg) * powf(0.5f, ts.twistExponent);
+  ts.zBreak           = 0.5f * ts.zTip;
 
   if (j.has("camber")) {
     auto c = j.get("camber");
@@ -71,6 +77,9 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     ts.leSweepOuterDeg     = (float)b.get("leSweepOuterDeg").asNumber(ts.leSweepDeg);
     ts.sweepC4OuterDeg     = (float)b.get("quarterChordSweepOuterDeg").asNumber(ts.sweepC4Deg);
     ts.hingeSweepOuterDeg  = (float)b.get("hingeSweepOuterDeg").asNumber(ts.hingeSweepDeg);
+    ts.twistBreakDeg       = (float)b.get("twistDeg").asNumber(
+        ts.twistRootDeg + (ts.twistTipDeg - ts.twistRootDeg) * powf(tb, ts.twistExponent));
+    ts.zBreak              = (float)b.get("z").asNumber(0.0);
   }
 
   ts.xHinge           = (float)j.get("xHinge").asNumber(0.78);
@@ -96,6 +105,7 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     ts.motorSpinDir[1] = (int32_t)d.get("left").asNumber(-1.0);
   }
   ts.thrustScale      = (float)j.get("thrustScale").asNumber(1.0);
+  ts.avionicsCurrent  = (float)j.get("avionicsCurrent").asNumber(0.0);
 
   if (j.has("aero")) {
     auto a = j.get("aero");
@@ -109,13 +119,32 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     ts.flapEffectiveness = (float)a.get("flapEffectiveness").asNumber(ts.flapEffectiveness);
     ts.flapStallDeg   = (float)a.get("flapStallDeg").asNumber(ts.flapStallDeg);
     ts.flapSaturationDeg = (float)a.get("flapSaturationDeg").asNumber(ts.flapSaturationDeg);
+    ts.flapClmaxKeep  = (float)a.get("flapClmaxKeep").asNumber(ts.flapClmaxKeep);
+    ts.flapPostFadeDeg = (float)a.get("flapPostFadeDeg").asNumber(ts.flapPostFadeDeg);
     ts.slipstreamDevelopment = (float)a.get("slipstreamDevelopment").asNumber(ts.slipstreamDevelopment);
     ts.slipstreamWidthFactor = (float)a.get("slipstreamWidthFactor").asNumber(ts.slipstreamWidthFactor);
     ts.cd0            = (float)a.get("cd0").asNumber(ts.cd0);
+    ts.cd0FormFactor  = (float)a.get("cd0FormFactor").asNumber(ts.cd0FormFactor);
+    ts.cd0TcRef       = (float)a.get("cd0TcRef").asNumber(ts.cd0TcRef);
     ts.flapDragK      = (float)a.get("flapDragK").asNumber(ts.flapDragK);
     ts.cdInduced      = (float)a.get("cdInduced").asNumber(ts.cdInduced);
     ts.cdmaxViterna   = (float)a.get("cdmaxViterna").asNumber(ts.cdmaxViterna);
     ts.numStrips      = a.get("numStrips").asInt(ts.numStrips);
+    ts.liftCutoffSweepDeg = (float)a.get("liftCutoffSweepDeg").asNumber(ts.liftCutoffSweepDeg);
+    ts.parasiteCdA    = (float)a.get("parasiteCdA").asNumber(ts.parasiteCdA);
+  }
+  // "fins": {"<name>": {"x": m fwd of CG, "z": m below CG, "area": m^2,
+  //                     "aspect": h^2/S}, ...}  (at most two)
+  if (j.has("fins")) {
+    ts.numFins = 0;
+    for (auto& m : j.get("fins").members) {
+      if (ts.numFins >= 2) break;
+      const int i = ts.numFins++;
+      ts.finX[i]      = (float)m.second.get("x").asNumber(0.0);
+      ts.finZ[i]      = (float)m.second.get("z").asNumber(0.0);
+      ts.finArea[i]   = (float)m.second.get("area").asNumber(0.0);
+      ts.finAspect[i] = (float)m.second.get("aspect").asNumber(1.0);
+    }
   }
   ts.propDiameter     = (float)j.get("propDiameter").asNumber(ts.propDiameter);
   ts.propStoppedCd    = (float)j.get("propStoppedCd").asNumber(ts.propStoppedCd);
@@ -165,6 +194,12 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     s.propTorqueFactor = (float)p.get("torqueFactor").asNumber(6.6e-3);
     s.propInertia      = (float)p.get("inertia").asNumber(1.15e-7);
     s.propThrustFactor = p.get("thrustFactor").asVec3();
+    if (p.has("ct") && p.has("cp")) {   // {x, y, z} = c0, c1, c2 (no arrays here)
+      ts.hasPropCoeffs = 1;
+      const Vec3F ct = p.get("ct").asVec3(), cp = p.get("cp").asVec3();
+      ts.propCt[0] = ct.x; ts.propCt[1] = ct.y; ts.propCt[2] = ct.z;
+      ts.propCp[0] = cp.x; ts.propCp[1] = cp.y; ts.propCp[2] = cp.z;
+    }
   }
 
   if (j.has("battery")) {

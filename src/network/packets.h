@@ -57,6 +57,7 @@ struct TailsitterInit {
   float inertia[6] = {};
   // CG location, m aft of the root leading edge, on the centreline
   float cgX = 0.0f;
+  float cgZ = 0.0f;              // CG height above the root chord plane, m (up)
 
   // wing planform (see airfoil_model.py)
   float span = 0.0f;
@@ -90,6 +91,14 @@ struct TailsitterInit {
   float leSweepOuterDeg = 0.0f;
   float sweepC4OuterDeg = 0.0f;
   float hingeSweepOuterDeg = 0.0f;
+  // Section incidence at the root and the break (twistTipDeg is the tip's),
+  // nose-up positive, blended root -> break -> tip on the t^twistExponent
+  // scale; and the leading-edge heights of the break and tip sections above
+  // the root chord plane, m (up), which give each panel its dihedral.
+  float twistRootDeg = 0.0f;
+  float twistBreakDeg = 0.0f;
+  float zBreak = 0.0f;
+  float zTip = 0.0f;
 
   // elevons (per side, symmetric)
   float xHinge = 0.0f;           // hinge station as fraction of local chord
@@ -124,6 +133,10 @@ struct TailsitterInit {
   float flapEffectiveness = 0.65f;
   float flapStallDeg = 15.0f;
   float flapSaturationDeg = 30.0f;
+  // share of the flap's lift kept through the section stall (a Cl_max
+  // shift), faded out over this many degrees past it
+  float flapClmaxKeep = 0.6f;
+  float flapPostFadeDeg = 15.0f;
   float slipstreamDevelopment = 0.5f;
   float slipstreamWidthFactor = 1.0f;
   float propDiameter = 0.051f;
@@ -134,6 +147,34 @@ struct TailsitterInit {
   float cdInduced = 0.0f;        // extra Cl^2 term; 0 -> 1/(pi*AR*e), e=0.85
   float cdmaxViterna = 0.0f;     // flat-plate drag ceiling; 0 -> 1.11+0.018*AR
   int32_t numStrips = 33;        // spanwise strips, odd recommended
+  // Propeller as thrust and power coefficients quadratic in advance ratio
+  // J = V/(n D): T = rho D^4 (c0 n^2 + c1 n V/D + c2 V^2/D^2), and Q likewise
+  // with the cp's times D/(2 pi), n in rev/s.  hasPropCoeffs = 0: the
+  // StateInit propThrustFactor model instead.
+  int32_t hasPropCoeffs = 0;
+  float propCt[3] = {};
+  float propCp[3] = {};
+  float avionicsCurrent = 0.0f;  // A drawn at the battery by FC, receiver,
+                                 // servos (0.47 A fitted to flight logs)
+  float parasiteCdA = 0.0f;      // drag area of the non-wing parts (booms,
+                                 // motors, props, pod), m^2, at the CG
+  // Vertical fins / winglets as flat plates in the body x-z plane: normal
+  // (side) force from the flow they see, attached lift slope plus cross-flow
+  // drag, and profile drag; no interference with the wing lattice and no
+  // prop wash.  Position is the plate's centre of pressure about the CG, aero
+  // axes (x forward, z down: a dorsal fin has z < 0).  numFins = 0: none.
+  int32_t numFins = 0;
+  float finX[2] = {};            // m, forward of the CG (aft: negative)
+  float finZ[2] = {};            // m, below the CG (above: negative)
+  float finArea[2] = {};         // m^2, one side of the plate
+  float finAspect[2] = {1.0f, 1.0f}; // height^2 / area
+  float liftCutoffSweepDeg = 45.0f; // c/4 sweep past which a panel's lift
+                                 // fades to zero (+-5 deg ramp), drag kept
+  float cd0FormFactor = 0.0f;    // 1: each strip's cd0 scales with its
+                                 // thickness ratio, cd0 FF(t/c)/FF(cd0TcRef),
+                                 // FF = 1 + 2.7 t/c + 100 (t/c)^4 (Torenbeek);
+                                 // 0: cd0 everywhere
+  float cd0TcRef = 0.10f;        // thickness ratio cd0 is quoted at
 
   // servo model: pwm microseconds -> elevon deflection
   // deflection_deg = (pwm - centerUs) * servoSign * degPerUs, lagged and
