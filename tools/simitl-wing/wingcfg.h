@@ -104,6 +104,7 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     ts.motorSpinDir[0] = (int32_t)d.get("right").asNumber(1.0);
     ts.motorSpinDir[1] = (int32_t)d.get("left").asNumber(-1.0);
   }
+  ts.yawAuthorityScale = (float)j.get("yawAuthorityScale").asNumber(ts.yawAuthorityScale);
   ts.thrustScale      = (float)j.get("thrustScale").asNumber(1.0);
   ts.avionicsCurrent  = (float)j.get("avionicsCurrent").asNumber(0.0);
 

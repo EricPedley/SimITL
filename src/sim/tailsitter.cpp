@@ -1073,8 +1073,10 @@ namespace SimITL{
     vec3 vW; copy(vW, state.linearVelocity);
     vec3 wW; copy(wW, state.angularVelocity);
 
-    const float thrust[2] = {mSimState->motorsState[0].thrust,
-                             mSimState->motorsState[1].thrust};
+    const float tMean = 0.5f * (mSimState->motorsState[0].thrust + mSimState->motorsState[1].thrust);
+    const float tSplit = 0.5f * ts.yawAuthorityScale
+                       * (mSimState->motorsState[0].thrust - mSimState->motorsState[1].thrust);
+    const float thrust[2] = {tMean + tSplit, tMean - tSplit};
 
     vec3 fAero, mAero;
     computeForces(vW, wW, basis, mServoDeg[0], mServoDeg[1], thrust,
