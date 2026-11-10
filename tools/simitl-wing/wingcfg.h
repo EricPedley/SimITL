@@ -51,7 +51,7 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
   ts.thicknessRatioTip  = (float)j.get("thicknessRatioTip").asNumber(0.09);
   ts.twistRootDeg     = (float)j.get("twistRootDeg").asNumber(0.0);
   ts.zTip             = (float)j.get("tipZ").asNumber(0.0);
-  // straight-line defaults for a wing without a break (see wing_model.Params)
+  // straight-line defaults for a wing without a break (see sim/wing_config.py Params)
   ts.twistBreakDeg    = ts.twistRootDeg + (ts.twistTipDeg - ts.twistRootDeg) * powf(0.5f, ts.twistExponent);
   ts.zBreak           = 0.5f * ts.zTip;
 
@@ -134,18 +134,44 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     ts.liftCutoffSweepDeg = (float)a.get("liftCutoffSweepDeg").asNumber(ts.liftCutoffSweepDeg);
     ts.parasiteCdA    = (float)a.get("parasiteCdA").asNumber(ts.parasiteCdA);
   }
-  // "fins": {"<name>": {"x": m fwd of CG, "z": m below CG, "area": m^2,
-  //                     "aspect": h^2/S}, ...}  (at most two)
+  // "fins": {"<name>": {"x": m fwd of CG, "y": m right of CG, "z": m below
+  //                     CG, "area": m^2, "aspect": h^2/S}, ...}  (at most four)
   if (j.has("fins")) {
     ts.numFins = 0;
     for (auto& m : j.get("fins").members) {
-      if (ts.numFins >= 2) break;
+      if (ts.numFins >= 4) break;
       const int i = ts.numFins++;
       ts.finX[i]      = (float)m.second.get("x").asNumber(0.0);
+      ts.finY[i]      = (float)m.second.get("y").asNumber(0.0);
       ts.finZ[i]      = (float)m.second.get("z").asNumber(0.0);
       ts.finArea[i]   = (float)m.second.get("area").asNumber(0.0);
       ts.finAspect[i] = (float)m.second.get("aspect").asNumber(1.0);
     }
+  }
+  // "winglet": {"numStrips": n, "stations": {"0": {"u", "y", "z", "le",
+  //             "chord", "tc", "a1", "a2", "twistDeg"}, "1": ...}}, in order
+  //             (an object: the parser has no arrays; sim/wing_config.py)
+  if (j.has("winglet")) {
+    auto wl = j.get("winglet");
+    ts.wingletStrips = wl.get("numStrips").asInt(6);
+    ts.wingletStations = 0;
+    if (wl.has("stations")) {
+      for (auto& m : wl.get("stations").members) {
+        const auto& st = m.second;
+        if (ts.wingletStations >= TailsitterInit::MAX_WINGLET_STATIONS) break;
+        const int i = ts.wingletStations++;
+        ts.wingletU[i]        = (float)st.get("u").asNumber(0.0);
+        ts.wingletY[i]        = (float)st.get("y").asNumber(0.0);
+        ts.wingletZ[i]        = (float)st.get("z").asNumber(0.0);
+        ts.wingletLe[i]       = (float)st.get("le").asNumber(0.0);
+        ts.wingletChord[i]    = (float)st.get("chord").asNumber(0.0);
+        ts.wingletTc[i]       = (float)st.get("tc").asNumber(0.1);
+        ts.wingletA1[i]       = (float)st.get("a1").asNumber(0.0);
+        ts.wingletA2[i]       = (float)st.get("a2").asNumber(0.0);
+        ts.wingletTwistDeg[i] = (float)st.get("twistDeg").asNumber(0.0);
+      }
+    }
+    if (ts.wingletStations < 2) ts.wingletStations = 0;
   }
   ts.propDiameter     = (float)j.get("propDiameter").asNumber(ts.propDiameter);
   ts.propStoppedCd    = (float)j.get("propStoppedCd").asNumber(ts.propStoppedCd);

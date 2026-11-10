@@ -163,12 +163,31 @@ struct TailsitterInit {
   // (side) force from the flow they see, attached lift slope plus cross-flow
   // drag, and profile drag; no interference with the wing lattice and no
   // prop wash.  Position is the plate's centre of pressure about the CG, aero
-  // axes (x forward, z down: a dorsal fin has z < 0).  numFins = 0: none.
+  // axes (x forward, y right, z down: a dorsal fin has z < 0, tip fins
+  // y = +-semi-span).  numFins = 0: none.
   int32_t numFins = 0;
-  float finX[2] = {};            // m, forward of the CG (aft: negative)
-  float finZ[2] = {};            // m, below the CG (above: negative)
-  float finArea[2] = {};         // m^2, one side of the plate
-  float finAspect[2] = {1.0f, 1.0f}; // height^2 / area
+  float finX[4] = {};            // m, forward of the CG (aft: negative)
+  float finY[4] = {};            // m, right of the CG (left: negative)
+  float finZ[4] = {};            // m, below the CG (above: negative)
+  float finArea[4] = {};         // m^2, one side of the plate
+  float finAspect[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // height^2 / area
+  // Blended winglets: the wing carried on past its tip along a curve in the
+  // y-z plane, as stations the strips loft through linearly in u, the
+  // curve's length from the tip (station 0 is the tip).  Right wing,
+  // mirrored: y out from the centreline, z up from the root chord plane, le
+  // aft of the root LE, m.  wingletStations = 0: none.
+  static constexpr int MAX_WINGLET_STATIONS = 12;
+  int32_t wingletStations = 0;
+  int32_t wingletStrips = 6;     // per side, even in u
+  float wingletU[MAX_WINGLET_STATIONS] = {};
+  float wingletY[MAX_WINGLET_STATIONS] = {};
+  float wingletZ[MAX_WINGLET_STATIONS] = {};
+  float wingletLe[MAX_WINGLET_STATIONS] = {};
+  float wingletChord[MAX_WINGLET_STATIONS] = {};
+  float wingletTc[MAX_WINGLET_STATIONS] = {};
+  float wingletA1[MAX_WINGLET_STATIONS] = {};
+  float wingletA2[MAX_WINGLET_STATIONS] = {};
+  float wingletTwistDeg[MAX_WINGLET_STATIONS] = {};
   float liftCutoffSweepDeg = 45.0f; // c/4 sweep past which a panel's lift
                                  // fades to zero (+-5 deg ramp), drag kept
   float cd0FormFactor = 0.0f;    // 1: each strip's cd0 scales with its

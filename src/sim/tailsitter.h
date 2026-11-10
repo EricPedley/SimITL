@@ -23,8 +23,9 @@ namespace SimITL{
    * with the aerospace axes, so BF roll/pitch/yaw mean the right things.
    *
    * The strip model, section coefficients and all constants are shared with
-   * sim/wing_model.py in the parent repo; the two implementations are checked
-   * against each other over a state grid (see sim/test_wing_physics.py).
+   * sim/wing_jax.py in the parent repo (the design optimizer's model); the two
+   * implementations are checked against each other over a state grid (see
+   * sim/test_wing_equiv.py).
    */
   class TailsitterPhysics{
     public:
@@ -66,11 +67,20 @@ namespace SimITL{
         float lift;     // fraction of its lift kept (0 past the sweep cutoff)
         float xLift;    // where its lift acts, m aft of the root LE
         float clMax;    // from the correlation (evaluated lazily per Re)
+        // the untwisted section frame (s-hat along the c/4 line outboard,
+        // the normal down, the chord), the width across the span in the y-z
+        // plane, and the bound leg's length over that (lifting line)
+        vec3 sHat, zDown, cFlat;
+        float ds, kLen;
+        bool wing;      // on the wing, not a winglet (wash and elevon only here)
+        float u0, u1, uc, side;   // a winglet strip's edges and centre in u
       };
 
       void buildStrips();
       void buildLattice();
       void loft(float ay, float& chord, float& le, float& zUp) const;
+      void wingletLoft(float u, float out[8]) const;   // chord le y z tc a1 a2 twist
+      void wingletPoint(float u, float side, double xi, double out[3]) const;
       float inducedVelocity(float thrustN, float vInf, float diskArea) const;
       float clMaxFor(const Strip& s, float re) const;
       void sectionClCdCm(const Strip& s, float alphaEffRad,

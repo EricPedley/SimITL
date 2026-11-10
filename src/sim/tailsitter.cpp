@@ -95,6 +95,8 @@ namespace SimITL{
     return clamp((hi - y0) / dy, 0.0f, 1.0f) - clamp((lo - y0) / dy, 0.0f, 1.0f);
   }
 
+  static void stripFrame(float lam, float gam, float side, vec3& sHat, vec3& zDown, vec3& cFlat);
+
   static float piecewise(float u, float ub, float root, float brk, float tip){
     if (u > ub) return brk + (tip - brk) * (u - ub) / std::max(1.0f - ub, 1e-9f);
     return root + (brk - root) * u / std::max(ub, 1e-9f);
@@ -188,9 +190,82 @@ namespace SimITL{
       const float ay = fabsf(s.y);
       s.flapFrac = spanCover(ay, dy, ts.elevonInboardY, ts.elevonOutboardY);
       s.flapSide = (s.flapFrac > 0.0f) ? (s.y < 0.0f ? 0 : 1) : -1;
+      const float side = (s.y > 0.0f) ? 1.0f : -1.0f;
+      stripFrame(s.lam, s.gam, side, s.sHat, s.zDown, s.cFlat);
+      s.ds = s.dy / cosf(s.gam);
+      {
+        const float tl = tanf(s.lam), tg = tanf(s.gam);
+        s.kLen = sqrtf(1.0f + tl * tl + tg * tg) * cosf(s.gam);
+      }
+      s.wing = true;
+      s.side = side;
       mStrips.push_back(s);
     }
+    // the winglets' strips, right then left, inboard to outboard: frames
+    // from the curve, so a fin at 90 deg needs no tangent of its dihedral
+    if (ts.wingletStations >= 2){
+      const int m = std::max(1, ts.wingletStrips);
+      const float L = ts.wingletU[ts.wingletStations - 1];
+      for (float side : {1.0f, -1.0f}){
+        for (int k = 0; k < m; k++){
+          Strip s{};
+          s.u0 = L * k / m; s.u1 = L * (k + 1) / m; s.uc = 0.5f * (s.u0 + s.u1);
+          s.side = side;
+          float g[8];
+          wingletLoft(s.uc, g);
+          s.chord = g[0]; s.leX = g[1]; s.y = side * g[2]; s.zUp = g[3];
+          s.tc = g[4]; s.a1 = g[5]; s.a2 = g[6]; s.twist = g[7];
+          double p0[3], p1[3];
+          wingletPoint(s.u0, side, 0.25, p0);
+          wingletPoint(s.u1, side, 0.25, p1);
+          const vec3 d{float(p1[0] - p0[0]), float(p1[1] - p0[1]), float(p1[2] - p0[2])};
+          const float nd = sqrtf(dot(d, d));
+          s.sHat = d * (1.0f / nd);
+          const float hyz = sqrtf(s.sHat[1] * s.sHat[1] + s.sHat[2] * s.sHat[2]);
+          s.zDown = vec3{0.0f, -s.sHat[2], s.sHat[1]} * (side / hyz);
+          s.cFlat = cross(s.sHat, s.zDown) * side;
+          s.ds = sqrtf(d[1] * d[1] + d[2] * d[2]);
+          s.kLen = nd / s.ds;
+          s.dy = fabsf(d[1]);
+          s.lam = atan2f(-s.sHat[0], hyz);
+          s.lamHinge = s.lam;
+          s.gam = atan2f(-d[2], fabsf(d[1]));
+          s.lift = clamp((ts.liftCutoffSweepDeg + 5.0f - fabsf(s.lam) * 180.0f / float(M_PI))
+                         / 10.0f, 0.0f, 1.0f);
+          s.xLift = s.leX + 0.25f * s.chord;
+          s.flapFrac = 0.0f;
+          s.flapSide = -1;
+          s.wing = false;
+          mStrips.push_back(s);
+        }
+      }
+    }
     buildLattice();
+  }
+
+  // the right winglet at u, linear between its stations: chord, le, y, z,
+  // tc, a1, a2, twist (rad)
+  void TailsitterPhysics::wingletLoft(float u, float out[8]) const {
+    const auto& ts = mSimState->stateInit.tailsitter;
+    const int ns = ts.wingletStations;
+    const float* col[8] = {ts.wingletChord, ts.wingletLe, ts.wingletY, ts.wingletZ,
+                           ts.wingletTc, ts.wingletA1, ts.wingletA2, ts.wingletTwistDeg};
+    int i = 0;
+    while (i < ns - 2 && u > ts.wingletU[i + 1]) i++;
+    const float du = ts.wingletU[i + 1] - ts.wingletU[i];
+    const float f = clamp(du > 0.0f ? (u - ts.wingletU[i]) / du : 0.0f, 0.0f, 1.0f);
+    for (int k = 0; k < 8; k++) out[k] = col[k][i] + (col[k][i + 1] - col[k][i]) * f;
+    out[7] *= float(M_PI) / 180.0f;
+  }
+
+  // aero point about the CG, xi along the winglet's chord at u
+  void TailsitterPhysics::wingletPoint(float u, float side, double xi, double out[3]) const {
+    const auto& ts = mSimState->stateInit.tailsitter;
+    float g[8];
+    wingletLoft(u, g);
+    out[0] = ts.cgX - (g[1] + xi * g[0]);
+    out[1] = side * g[2];
+    out[2] = ts.cgZ - g[3];
   }
 
   // (chord, leading edge m aft of the root LE, LE height m up) at |y| = ay,
@@ -276,16 +351,25 @@ namespace SimITL{
     mVlmFlap.assign(N, 0);
     for (int i = 0; i < n; i++){
       const Strip& s = mStrips[i];
-      vec3 sHat, zDown, cFlat;
-      stripFrame(s.lam, s.gam, s.y > 0.0f ? 1.0f : -1.0f, sHat, zDown, cFlat);
       for (int k = 0; k < VLM_CHORD; k++){
         const int j = i * VLM_CHORD + k;
-        pt(s.y - 0.5f * s.dy, xb[k], &A[3 * j]);
-        pt(s.y + 0.5f * s.dy, xb[k], &B[3 * j]);
-        pt(s.y, xc[k], &P[3 * j]);
-        pt(s.y - 0.5f * s.dy, 1.0, &TEa[3 * j]);
-        pt(s.y + 0.5f * s.dy, 1.0, &TEb[3 * j]);
-        for (int c = 0; c < 3; c++) Na[3 * j + c] = zDown[c];
+        if (s.wing){
+          pt(s.y - 0.5f * s.dy, xb[k], &A[3 * j]);
+          pt(s.y + 0.5f * s.dy, xb[k], &B[3 * j]);
+          pt(s.y, xc[k], &P[3 * j]);
+          pt(s.y - 0.5f * s.dy, 1.0, &TEa[3 * j]);
+          pt(s.y + 0.5f * s.dy, 1.0, &TEb[3 * j]);
+        } else {
+          // bound legs run +y on both halves: the right winglet's inboard
+          // edge to its outboard, the left's the other way
+          const float ua = s.side > 0.0f ? s.u0 : s.u1, ub = s.side > 0.0f ? s.u1 : s.u0;
+          wingletPoint(ua, s.side, xb[k], &A[3 * j]);
+          wingletPoint(ub, s.side, xb[k], &B[3 * j]);
+          wingletPoint(s.uc, s.side, xc[k], &P[3 * j]);
+          wingletPoint(ua, s.side, 1.0, &TEa[3 * j]);
+          wingletPoint(ub, s.side, 1.0, &TEb[3 * j]);
+        }
+        for (int c = 0; c < 3; c++) Na[3 * j + c] = s.zDown[c];
         mVlmP[j] = vec3{float(P[3 * j]), float(P[3 * j + 1]), float(P[3 * j + 2])};
         // slope of the drawn camber line (airfoil_model.camber_line)
         const double th = acos(std::min(1.0, std::max(-1.0, 1.0 - 2.0 * xc[k])));
@@ -561,7 +645,8 @@ namespace SimITL{
       // axial increment on their forward component
       const float ay = fabsf(s.y);
       q.wash = 0.0f;
-      const float washFrac = spanCover(ay, s.dy, ts.motorY - halfWash, ts.motorY + halfWash);
+      const float washFrac = s.wing ? spanCover(ay, s.dy, ts.motorY - halfWash, ts.motorY + halfWash)
+                                    : 0.0f;    // no prop wash on a winglet
       if (washFrac > 0.0f){
         const int mi = (s.y > 0.0f) ? 0 : 1; // {right, left}
         const float w = inducedVelocity(thrustN[mi], v[0], diskArea);
@@ -576,19 +661,16 @@ namespace SimITL{
       // roll-from-sideslip and weak directional stiffness.  The centre
       // section (|y| < rootHalfWidth) is unswept.
       const float lam = s.lam;
-      const float side = (s.y > 0.0f) ? 1.0f : -1.0f;
       // s-hat along the c/4 line, outboard, raised by the panel's dihedral;
       // the untwisted section normal (down) perpendicular to it and to body
-      // x, the chord perpendicular to both.  Flat: (cos lam, +-sin lam, 0)
-      // and straight down.  Dihedral tilts the normal outboard, so sideslip
-      // loads the two halves unequally in roll.
-      const float tl = tanf(lam), tg = tanf(s.gam);
-      q.sHat = vec3{-tl, side, -tg} * (1.0f / sqrtf(1.0f + tl * tl + tg * tg));
-      const float nyz = sqrtf(q.sHat[1] * q.sHat[1] + q.sHat[2] * q.sHat[2]);
-      const vec3 zDown = vec3{0.0f, -q.sHat[2], q.sHat[1]} * (side / nyz);
-      // Geometric twist turns the section about s-hat: chord forward and
-      // up for nose-up incidence, normal (down) turned with it
-      const vec3 cFlat = cross(q.sHat, zDown) * side;
+      // x, the chord perpendicular to both (stripFrame, or the winglet's
+      // curve).  Flat: (cos lam, +-sin lam, 0) and straight down.  Dihedral
+      // tilts the normal outboard, so sideslip loads the two halves unequally
+      // in roll.  Geometric twist turns the section about s-hat: chord
+      // forward and up for nose-up incidence, normal (down) turned with it.
+      q.sHat = s.sHat;
+      const vec3 zDown = s.zDown;
+      const vec3 cFlat = s.cFlat;
       q.zDown = zDown;
       q.cFlat = cFlat;
       const float ct = cosf(s.twist), stw = sinf(s.twist);
@@ -681,8 +763,7 @@ namespace SimITL{
       const Strip& s = mStrips[i];
       const StripFlow& q = st[i];
       vfl[i] = std::max(q.vn, 0.5f);
-      const double tl = tan(double(s.lam)), tg = tan(double(s.gam));
-      g2a[i] = sqrt(1.0 + tl * tl + tg * tg) * cos(double(s.gam)) / (M_PI * vfl[i] * s.chord);
+      g2a[i] = double(s.kLen) / (M_PI * vfl[i] * s.chord);
       aS[i] = q.clMax / (2.0 * M_PI);
       for (int k = 0; k < VLM_CHORD; k++){
         const int j = int(i) * VLM_CHORD + k;
@@ -752,7 +833,7 @@ namespace SimITL{
       cd += q.flapCd;
       cm = q.reversed ? 0.0f : (cm + q.flapM) * s.lift;
       const float qd = 0.5f * TS_RHO * q.v2;
-      const float dA = s.chord * s.dy / cosf(s.gam);    // along the panel
+      const float dA = s.chord * s.ds;                  // along the panel
       // lift perpendicular to the relative wind (-cos a, -sin a in the
       // section plane): (+sin a, -cos a), mirrored for reversed flow; drag
       // along the wind.  (The model used to have -sin a in the lift term,
@@ -796,9 +877,9 @@ namespace SimITL{
       F = F - vA * (0.5f * TS_RHO * sp * ts.parasiteCdA);
     }
 
-    // vertical fins: flat plates in the x-z plane (sim/wing_model.py)
-    for (int i = 0; i < std::min<int>(ts.numFins, 2); i++){
-      const vec3 r{ts.finX[i], 0.0f, ts.finZ[i]};
+    // vertical fins: flat plates in the x-z plane (sim/wing_jax.py fin_forces)
+    for (int i = 0; i < std::min<int>(ts.numFins, 4); i++){
+      const vec3 r{ts.finX[i], ts.finY[i], ts.finZ[i]};
       const vec3 v = vA + cross(wA, r);
       const float ar = ts.finAspect[i];
       const float a = 2.0f * float(M_PI) * ar / (2.0f + sqrtf(ar * ar + 4.0f));
