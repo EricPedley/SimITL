@@ -39,6 +39,10 @@ namespace SimITL{
       void updateState(const StateInput& state);
       void updateGyro(double dt);
       void updatePhysics(double dt);
+      // The diagnostic outputs (the elevons' share of the moment needs a
+      // second force evaluation) are read once per simitl_update, so the
+      // sim computes them on its last substep only.
+      void setDiagnostics(bool on){ mDiagnostics = on; }
 
       // Force/moment evaluation in the aerospace body frame, exposed for the
       // equivalence test against the Python reference. F in N, M in N.m.
@@ -121,6 +125,7 @@ namespace SimITL{
       float mServoDeg[2] = {0.0f, 0.0f};
       // written by computeForces for the diagnostics output
       mutable int32_t mStalled[2] = {0, 0};
+      bool mDiagnostics = true;
 
       SampleCurve mBatVoltageCurve{{
         {-0.06, 4.4  }, //allows overcharge

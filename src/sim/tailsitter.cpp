@@ -601,6 +601,33 @@ namespace SimITL{
     cm = 0.25f * float(M_PI) * (s.a2 - s.a1);
   }
 
+  // y = M x for a row-major rows x cols matrix.  Four rows at a time: each
+  // row keeps its own sum in the same order as a plain loop (so the result
+  // is bit-identical), but the four independent add chains overlap instead
+  // of each addition waiting on the one before.
+  static void matvecRows(const double* M, const double* x, int rows, int cols,
+                         double* y){
+    int r = 0;
+    for (; r + 4 <= rows; r += 4){
+      const double* m0 = M + size_t(r) * cols;
+      const double* m1 = m0 + cols;
+      const double* m2 = m1 + cols;
+      const double* m3 = m2 + cols;
+      double a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+      for (int c = 0; c < cols; c++){
+        const double xc = x[c];
+        a0 += m0[c] * xc; a1 += m1[c] * xc; a2 += m2[c] * xc; a3 += m3[c] * xc;
+      }
+      y[r] = a0; y[r + 1] = a1; y[r + 2] = a2; y[r + 3] = a3;
+    }
+    for (; r < rows; r++){
+      const double* m = M + size_t(r) * cols;
+      double a = 0.0;
+      for (int c = 0; c < cols; c++) a += m[c] * x[c];
+      y[r] = a;
+    }
+  }
+
   void TailsitterPhysics::computeForces(const vec3& velWorld,
                                         const vec3& omegaWorld,
                                         const mat3& basis,
@@ -774,13 +801,8 @@ namespace SimITL{
         rhs[j] = double(pv[0]) * nrm[0] + double(pv[1]) * nrm[1] + double(pv[2]) * nrm[2];
       }
     }
-    for (int r = 0; r < N; r++){
-      double acc = 0.0;
-      const double* row = &mVlmInv[size_t(r) * N];
-      for (int c = 0; c < N; c++) acc += row[c] * rhs[c];
-      gfull[r] = acc;
-      gam0[r / VLM_CHORD] += acc;
-    }
+    matvecRows(mVlmInv.data(), rhs.data(), N, N, gfull.data());
+    for (int r = 0; r < N; r++) gam0[r / VLM_CHORD] += gfull[r];
     for (size_t i = 0; i < n; i++){
       double acc = 0.0;
       for (int k = 0; k < VLM_CHORD; k++) acc += rhs[i * VLM_CHORD + k] * mVlmW2d[k];
@@ -798,18 +820,19 @@ namespace SimITL{
       dal[i] = a2d[i] - kept;
       tmp[i] = vfl[i] * dal[i];
     }
+    std::vector<double> htmp(n);
+    matvecRows(mVlmH.data(), tmp.data(), int(n), int(n), htmp.data());
     for (size_t i = 0; i < n; i++){
-      double acc = 0.0;
-      for (size_t c = 0; c < n; c++) acc += mVlmH[i * n + c] * tmp[c];
+      const double acc = htmp[i];
       const double a3d = (gam0[i] - acc) * g2a[i];
       // induced angle: what the 3D flow takes off the capped 2D angle
       aInd[i] = st[i].reversed ? 0.0f : float((a2d[i] - dal[i]) - a3d);
     }
     // every panel's circulation, stall correction included (trailing legs)
-    for (int r = 0; r < N; r++){
-      double acc = 0.0;
-      for (size_t c = 0; c < n; c++) acc += mVlmG[size_t(r) * n + c] * tmp[c];
-      gfull[r] -= acc;
+    {
+      std::vector<double> gtmp(N);
+      matvecRows(mVlmG.data(), tmp.data(), N, int(n), gtmp.data());
+      for (int r = 0; r < N; r++) gfull[r] -= gtmp[r];
     }
 
     // --- pass 3: forces, lift perpendicular to the downwashed inflow --------
@@ -1202,12 +1225,14 @@ namespace SimITL{
         so.propMoment[k] = mAero[k] - mStripSum[k];
       }
       // the elevons' share: the same flow with both elevons neutral
-      const int32_t stalled[2] = {mStalled[0], mStalled[1]};
-      vec3 fBare, mBare;
-      computeForces(vW, wW, basis, 0.0f, 0.0f, thrust, fBare, mBare);
-      mStalled[0] = stalled[0];
-      mStalled[1] = stalled[1];
-      for (int k = 0; k < 3; k++) so.elevonMoment[k] = mStripSum[k] - mBare[k];
+      if (mDiagnostics){
+        const int32_t stalled[2] = {mStalled[0], mStalled[1]};
+        vec3 fBare, mBare;
+        computeForces(vW, wW, basis, 0.0f, 0.0f, thrust, fBare, mBare);
+        mStalled[0] = stalled[0];
+        mStalled[1] = stalled[1];
+        for (int k = 0; k < 3; k++) so.elevonMoment[k] = mStripSum[k] - mBare[k];
+      }
       so.thrustN[0] = thrust[0];
       so.thrustN[1] = thrust[1];
       so.stalledStrips[0] = mStalled[0];

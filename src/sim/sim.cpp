@@ -140,6 +140,7 @@ namespace SimITL{
       }
 
       if (isTailsitter) {
+        mTailsitter.setDiagnostics(total_delta < DELTA);   // last substep
         mTailsitter.updatePhysics(dt);
       } else {
         mPhysics.updatePhysics(dt);
