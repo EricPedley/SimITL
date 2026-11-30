@@ -44,12 +44,14 @@ namespace json {
 // ---------------------------------------------------------------------------
 class JsonObject {
 public:
-  enum Type { Null, Number, String, Object };
+  enum Type { Null, Number, String, Bool, Object, Array };
 
   Type   type         = Null;
   double numberValue  = 0.0;
+  bool   boolValue    = false;
   std::string stringValue;
   std::vector<std::pair<std::string, JsonObject>> members;
+  std::vector<JsonObject> elements;
 
   // -- query helpers -------------------------------------------------------
 
@@ -76,6 +78,12 @@ public:
 
   double asNumber(double def = 0.0) const {
     return type == Number ? numberValue : def;
+  }
+
+  bool asBool(bool def = false) const {
+    if (type == Bool) return boolValue;
+    if (type == Number) return numberValue != 0.0;
+    return def;
   }
 
   int asInt(int def = 0) const {
@@ -122,6 +130,13 @@ public:
     skipWhitespace();
     if (peek() == '{') return parseObject();
     throw std::runtime_error("json: expected top-level object");
+  }
+
+  JsonObject parseComplete() {
+    auto result = parse();
+    skipWhitespace();
+    if (!atEnd()) throw std::runtime_error("json: trailing input");
+    return result;
   }
 
 private:
@@ -221,6 +236,7 @@ private:
     char c = peek();
 
     if (c == '{') return parseObject();
+    if (c == '[') return parseArray();
     if (c == '"') {
       JsonObject obj;
       obj.type        = JsonObject::String;
@@ -234,11 +250,30 @@ private:
       return obj;
     }
     // boolean / null – not used in our configs, return null
-    if (c == 't') { m_pos += 4; return {}; }  // true
-    if (c == 'f') { m_pos += 5; return {}; }  // false
+    if (c == 't') { m_pos += 4; JsonObject obj; obj.type = JsonObject::Bool; obj.boolValue = true; return obj; }
+    if (c == 'f') { m_pos += 5; JsonObject obj; obj.type = JsonObject::Bool; obj.boolValue = false; return obj; }
     if (c == 'n') { m_pos += 4; return {}; }  // null
 
     throw std::runtime_error("json: unexpected character");
+  }
+
+  JsonObject parseArray() {
+    JsonObject obj;
+    obj.type = JsonObject::Array;
+    expect('[');
+    skipWhitespace();
+    if (peek() != ']') {
+      while (true) {
+        obj.elements.push_back(parseValue());
+        skipWhitespace();
+        if (peek() == ']') break;
+        expect(',');
+        skipWhitespace();
+        if (peek() == ']') throw std::runtime_error("json: trailing array comma");
+      }
+    }
+    expect(']');
+    return obj;
   }
 
   JsonObject parseObject() {
