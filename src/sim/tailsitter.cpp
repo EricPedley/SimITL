@@ -9,6 +9,9 @@ namespace SimITL{
 
   const auto TS_RHO = 1.225f;   // kg/m^3
   const auto TS_MU  = 1.81e-5f; // Pa.s
+  // a strip's hinge chord fraction is held inside these, so neither side of
+  // the hinge loses its lattice panels (sim/wing_jax.XH_MIN, XH_MAX)
+  const auto TS_XH_MIN = 0.05f, TS_XH_MAX = 0.95f;
   const auto TS_G   = 9.81f;    // m/s^2
 
   // sim body (x=port, y=dorsal, z=nose) <-> aerospace (x fwd, y right, z down):
@@ -111,6 +114,21 @@ namespace SimITL{
     const float f0 = clamp(ts.rootHalfWidth / semi, 0.0f, 1.0f);
     const float sweep = ts.leSweepDeg * float(M_PI) / 180.0f;
     const float dy = ts.span / n;
+    // The hinge: straight in plan from xHinge of the chord at the elevon's
+    // inboard end to xHingeOuter at its outboard end (sim/wing_jax.strips).
+    // Each strip's elevon is what lies behind it there; a strip off the
+    // elevon takes the nearer end's fraction (it only places its lattice's
+    // panel edge).
+    float hxIn, tanH;
+    {
+      float cIn, leIn, cOut, leOut, z;
+      loft(ts.elevonInboardY, cIn, leIn, z);
+      loft(ts.elevonOutboardY, cOut, leOut, z);
+      hxIn = leIn + ts.xHinge * cIn;
+      tanH = (leOut + ts.xHingeOuter * cOut - hxIn)
+           / std::max(ts.elevonOutboardY - ts.elevonInboardY, 1e-9f);
+    }
+    const float hingeSweep = atanf(tanH);
 
     for (int i = 0; i < n; i++){
       Strip s{};
@@ -121,7 +139,6 @@ namespace SimITL{
       const float t = clamp((f - f0) / std::max(1.0f - f0, 1e-9f), 0.0f, 1.0f);
       const float tc = powf(t, ts.camberBlendExponent);
       const float sweepC4 = ts.sweepC4Deg * float(M_PI) / 180.0f;
-      const float hingeSweep = ts.hingeSweepDeg * float(M_PI) / 180.0f;
       if (!ts.hasBreak){
         s.chord = ts.rootChord + (ts.tipChord - ts.rootChord) * t;
         s.tc = ts.thicknessRatioRoot + (ts.thicknessRatioTip - ts.thicknessRatioRoot) * t;
@@ -131,7 +148,6 @@ namespace SimITL{
         s.a1 = ts.camberA1Root + (ts.camberA1Tip - ts.camberA1Root) * tc;
         s.a2 = ts.camberA2Root + (ts.camberA2Tip - ts.camberA2Root) * tc;
         s.lam = sweepC4;
-        s.lamHinge = hingeSweep;
       } else {
         // two tapered panels, root -> break -> tip, each linear; camber
         // blends by t^n with the break at breakT^n on that scale
@@ -147,7 +163,14 @@ namespace SimITL{
         s.a1 = piecewise(tc, tbb, ts.camberA1Root, ts.camberA1Break, ts.camberA1Tip);
         s.a2 = piecewise(tc, tbb, ts.camberA2Root, ts.camberA2Break, ts.camberA2Tip);
         s.lam = outer ? ts.sweepC4OuterDeg * float(M_PI) / 180.0f : sweepC4;
-        s.lamHinge = outer ? ts.hingeSweepOuterDeg * float(M_PI) / 180.0f : hingeSweep;
+      }
+      s.lamHinge = hingeSweep;
+      {
+        const float ah = clamp(fabsf(s.y), ts.elevonInboardY, ts.elevonOutboardY);
+        float c, le, z;
+        loft(ah, c, le, z);
+        s.xh = clamp((hxIn + tanH * (ah - ts.elevonInboardY) - le) / std::max(c, 1e-9f),
+                     TS_XH_MIN, TS_XH_MAX);
       }
       if (fabsf(s.y) <= ts.rootHalfWidth) s.lam = 0.0f;
       // incidence root -> break -> tip on the t^n scale (with no break, the
@@ -229,6 +252,7 @@ namespace SimITL{
           s.dy = fabsf(d[1]);
           s.lam = atan2f(-s.sHat[0], hyz);
           s.lamHinge = s.lam;
+          s.xh = ts.xHinge;
           s.gam = atan2f(-d[2], fabsf(d[1]));
           s.lift = clamp((ts.liftCutoffSweepDeg + 5.0f - fabsf(s.lam) * 180.0f / float(M_PI))
                          / 10.0f, 0.0f, 1.0f);
@@ -328,16 +352,20 @@ namespace SimITL{
     const auto& ts = mSimState->stateInit.tailsitter;
     const int n = (int)mStrips.size();
     const int N = n * VLM_CHORD;
-    double edges[VLM_CHORD + 1];
-    for (int k = 0; k <= VLM_FRONT; k++) edges[k] = ts.xHinge * k / double(VLM_FRONT);
-    for (int k = 1; k <= VLM_AFT; k++)
-      edges[VLM_FRONT + k] = ts.xHinge + (1.0 - ts.xHinge) * k / double(VLM_AFT);
+    // each strip's chord stations, the hinge a panel edge: bound legs and
+    // flow-tangency points
+    auto stations = [](double xh, double* xb, double* xc){
+      double edges[VLM_CHORD + 1];
+      for (int k = 0; k <= VLM_FRONT; k++) edges[k] = xh * k / double(VLM_FRONT);
+      for (int k = 1; k <= VLM_AFT; k++)
+        edges[VLM_FRONT + k] = xh + (1.0 - xh) * k / double(VLM_AFT);
+      for (int k = 0; k < VLM_CHORD; k++){
+        const double d = edges[k + 1] - edges[k];
+        xb[k] = edges[k] + 0.25 * d;
+        xc[k] = edges[k] + 0.75 * d;
+      }
+    };
     double xb[VLM_CHORD], xc[VLM_CHORD];
-    for (int k = 0; k < VLM_CHORD; k++){
-      const double d = edges[k + 1] - edges[k];
-      xb[k] = edges[k] + 0.25 * d;
-      xc[k] = edges[k] + 0.75 * d;
-    }
     auto pt = [&](float y, double xi, double out[3]){
       float c, le, z;
       loft(fabsf(y), c, le, z);
@@ -351,6 +379,7 @@ namespace SimITL{
     mVlmFlap.assign(N, 0);
     for (int i = 0; i < n; i++){
       const Strip& s = mStrips[i];
+      stations(s.xh, xb, xc);
       for (int k = 0; k < VLM_CHORD; k++){
         const int j = i * VLM_CHORD + k;
         if (s.wing){
@@ -428,8 +457,11 @@ namespace SimITL{
       for (int k = 0; k < VLM_CHORD; k++)
         for (int c = 0; c < n; c++)
           mVlmH[size_t(s) * n + c] += G[size_t(s * VLM_CHORD + k) * n + c];
-    // 2D reference row: w with a2d^T w = 1, a2d_ij = 1 / (2 pi (xc_i - xb_j))
-    {
+    // 2D reference rows, per strip: w with a2d^T w = 1,
+    // a2d_ij = 1 / (2 pi (xc_i - xb_j))
+    mVlmW2d.assign(size_t(n) * VLM_CHORD, 0.0f);
+    for (int si = 0; si < n; si++){
+      stations(mStrips[si].xh, xb, xc);
       double m[VLM_CHORD][VLM_CHORD + 1];
       for (int i = 0; i < VLM_CHORD; i++){
         for (int j = 0; j < VLM_CHORD; j++) m[i][j] = 1.0 / (2.0 * M_PI * (xc[j] - xb[i]));
@@ -445,7 +477,8 @@ namespace SimITL{
           for (int k = 0; k <= VLM_CHORD; k++) m[r][k] -= f * m[c][k];
         }
       }
-      for (int i = 0; i < VLM_CHORD; i++) mVlmW2d[i] = float(m[i][VLM_CHORD] / m[i][i]);
+      for (int i = 0; i < VLM_CHORD; i++)
+        mVlmW2d[size_t(si) * VLM_CHORD + i] = float(m[i][VLM_CHORD] / m[i][i]);
     }
     // the trailing legs' run over the wing: in from the TE at the a edge,
     // out to the TE at the b edge
@@ -733,23 +766,24 @@ namespace SimITL{
             * (1.0f - lost / std::max(fabsf(deg), ts.flapStallDeg));
         deltaRad = deg * float(M_PI) / 180.0f;
         if (!q.reversed){
-          const float th = acosf(clamp(1.0f - 2.0f * ts.xHinge,
+          const float th = acosf(clamp(1.0f - 2.0f * s.xh,
                                        -1.0f + 1e-9f, 1.0f - 1e-9f));
           flapLiftSlope = 2.0f * (float(M_PI) - th + sinf(th)) * eff;
           flapMomentSlope = 0.25f * (sinf(2.0f * th) - 2.0f * sinf(th)) * eff;
         } else {
-          const float th = acosf(clamp(1.0f - 2.0f * (1.0f - ts.xHinge),
+          const float th = acosf(clamp(1.0f - 2.0f * (1.0f - s.xh),
                                        -1.0f + 1e-9f, 1.0f - 1e-9f));
           flapLiftSlope = -2.0f * (th - sinf(th)) * eff;
         }
       }
-      // The section flow is normal to the c/4 line (dynamic pressure x
-      // cos^2 of the c/4 sweep), but the elevon rotates about its own hinge,
-      // whose effectiveness goes as cos^2 of the hinge sweep: rescale.
+      // The section is the flow normal to the c/4 line; the elevon turns
+      // about its own hinge.  Turned delta about a hinge swept lamHinge, its
+      // surface takes delta cos(lamHinge) out of the onset flow, which in
+      // the section's frame (speed V cos lam) is an angle
+      // delta cos(lamHinge) / cos(lam) (sim/wing_jax.flow).
       float hingeScale = 1.0f;
-      if (s.flapSide >= 0 && lam != 0.0f){
-        const float ch = cosf(s.lamHinge) / cosf(lam);
-        hingeScale = ch * ch;
+      if (s.flapSide >= 0){
+        hingeScale = cosf(s.lamHinge) / cosf(lam);
         flapLiftSlope *= hingeScale;
         flapMomentSlope *= hingeScale;
       }
@@ -769,7 +803,7 @@ namespace SimITL{
       // separated hinge region); a reversed-flow section gets none
       const float sd = sinf(deltaRad);
       q.flapCd = (s.flapSide >= 0 && !q.reversed)
-               ? s.flapFrac * ts.flapDragK * (1.0f - ts.xHinge) * sd * sd : 0.0f;
+               ? s.flapFrac * ts.flapDragK * (1.0f - s.xh) * sd * sd : 0.0f;
       const float re = TS_RHO * q.vn * s.chord / TS_MU;
       q.clMax = clMaxFor(s, re);
     }
@@ -805,7 +839,7 @@ namespace SimITL{
     for (int r = 0; r < N; r++) gam0[r / VLM_CHORD] += gfull[r];
     for (size_t i = 0; i < n; i++){
       double acc = 0.0;
-      for (int k = 0; k < VLM_CHORD; k++) acc += rhs[i * VLM_CHORD + k] * mVlmW2d[k];
+      for (int k = 0; k < VLM_CHORD; k++) acc += rhs[i * VLM_CHORD + k] * mVlmW2d[i * VLM_CHORD + k];
       a2d[i] = acc / (M_PI * vfl[i]);
     }
     // Stall: clip each strip's 2D input at its section's stall angle (all
@@ -1109,9 +1143,21 @@ namespace SimITL{
     const auto& init = mSimState->stateInit;
     auto& bat = mSimState->batteryState;
     const double capFull = std::max(init.quadBatCapacity, 1.0f);
-    bat.batVoltage = mBatVoltageCurve.sample(
-        1.0f - static_cast<float>(bat.batCapacity / capFull))
-        * init.quadBatCellCount;
+    const auto& ts = init.tailsitter;
+    if (ts.batOcvN >= 2) {
+      // the fitted curve, over mAh drawn from full
+      const float q = static_cast<float>(capFull - bat.batCapacity);
+      int k = 0;
+      while (k < ts.batOcvN - 2 && q > ts.batOcvMah[k + 1]) k++;
+      const float q0 = ts.batOcvMah[k], q1 = ts.batOcvMah[k + 1];
+      const float f = clamp((q - q0) / std::max(q1 - q0, 1e-6f), 0.0f, 1.0f);
+      bat.batVoltage = (ts.batOcvV[k] + f * (ts.batOcvV[k + 1] - ts.batOcvV[k]))
+          * init.quadBatCellCount;
+    } else {
+      bat.batVoltage = mBatVoltageCurve.sample(
+          1.0f - static_cast<float>(bat.batCapacity / capFull))
+          * init.quadBatCellCount;
+    }
     bat.batVoltage = std::max(bat.batVoltage, 0.1f);
 
     const float pwmSum = mSimState->motorsState[0].pwm
@@ -1120,8 +1166,19 @@ namespace SimITL{
     const float powerFactor2 = powerFactor * powerFactor;
     const float chargeFactorInv = 1.0f - static_cast<float>(bat.batCapacity) /
         std::max(init.quadBatCapacityCharged, 1.0f);
-    const float vSag = init.maxVoltageSag * powerFactor2
-        + init.maxVoltageSag * chargeFactorInv * chargeFactorInv * powerFactor2;
+    float vSag;
+    if (ts.batR0 > 0.0f) {
+      // resistive: on the current drawn last step (the motors' current
+      // depends on this voltage; at the physics rate the lag is nothing)
+      const float cells = static_cast<float>(init.quadBatCellCount);
+      const float I = static_cast<float>(bat.amperage);
+      const float a = 1.0f - expf(-static_cast<float>(dt) / std::max(ts.batTau, 1e-3f));
+      bat.batVp += (ts.batR1 * cells * I - bat.batVp) * a;
+      vSag = ts.batR0 * cells * I + bat.batVp;
+    } else {
+      vSag = init.maxVoltageSag * powerFactor2
+          + init.maxVoltageSag * chargeFactorInv * chargeFactorInv * powerFactor2;
+    }
     bat.batVoltageSag = clamp(bat.batVoltage - vSag, 0.0f, 100.0f);
 
     float batteryCurrent = 0.0f;
@@ -1286,7 +1343,8 @@ namespace SimITL{
       mSimState->stateOutput.motorT[i] = m.temp;
       mSimState->stateOutput.motorStatus[i] = m.status;
     }
-    mSimState->stateOutput.batteryVoltage = mSimState->batteryState.batVoltage;
+    // the loaded (terminal) voltage: what the motors and the FC's meter see
+    mSimState->stateOutput.batteryVoltage = mSimState->batteryState.batVoltageSag;
   }
 
   void TailsitterPhysics::repair(){

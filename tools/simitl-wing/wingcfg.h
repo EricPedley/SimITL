@@ -11,6 +11,8 @@
 
 #include <string>
 #include <filesystem>
+#include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
 #include <fmt/format.h>
 
@@ -43,7 +45,6 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
   ts.rootHalfWidth    = (float)j.get("rootHalfWidth").asNumber(0.005);
   ts.leSweepDeg       = (float)j.get("leSweepDeg").asNumber(0.0);
   ts.sweepC4Deg       = (float)j.get("quarterChordSweepDeg").asNumber(0.0);
-  ts.hingeSweepDeg    = (float)j.get("hingeSweepDeg").asNumber(0.0);
   ts.twistTipDeg      = (float)j.get("twistTipDeg").asNumber(0.0);
   ts.twistExponent    = (float)j.get("twistExponent").asNumber(1.0);
   ts.camberBlendExponent = (float)j.get("camberBlendExponent").asNumber(1.0);
@@ -76,13 +77,13 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     ts.camberA2Break       = (float)b.get("a2").asNumber(ts.camberA2Root + (ts.camberA2Tip - ts.camberA2Root) * tbb);
     ts.leSweepOuterDeg     = (float)b.get("leSweepOuterDeg").asNumber(ts.leSweepDeg);
     ts.sweepC4OuterDeg     = (float)b.get("quarterChordSweepOuterDeg").asNumber(ts.sweepC4Deg);
-    ts.hingeSweepOuterDeg  = (float)b.get("hingeSweepOuterDeg").asNumber(ts.hingeSweepDeg);
     ts.twistBreakDeg       = (float)b.get("twistDeg").asNumber(
         ts.twistRootDeg + (ts.twistTipDeg - ts.twistRootDeg) * powf(tb, ts.twistExponent));
     ts.zBreak              = (float)b.get("z").asNumber(0.0);
   }
 
   ts.xHinge           = (float)j.get("xHinge").asNumber(0.78);
+  ts.xHingeOuter      = (float)j.get("xHingeOuter").asNumber(ts.xHinge);
   ts.elevonInboardY   = (float)j.get("elevonInboardY").asNumber(0.0);
   ts.elevonOutboardY  = (float)j.get("elevonOutboardY").asNumber(0.15);
   ts.elevonMaxDeg     = (float)j.get("elevonMaxDeg").asNumber(30.0);
@@ -235,6 +236,22 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     s.quadBatCellCount     = (uint8_t)b.get("cellCount").asInt(1);
     s.quadBatCapacityCharged = (float)b.get("capacityCharged").asNumber(480.0);
     s.quadBatCapacity        = (float)b.get("capacity").asNumber(480.0);
+    // the resistive model (sim/battery_fit.py): "internalResistance",
+    // "polarizationResistance", "polarizationTau", and "ocv": {"0": {"mAh",
+    // "v"}, "1": ...} (an object: the parser has no arrays), per cell
+    ts.batR0  = (float)b.get("internalResistance").asNumber(0.0);
+    ts.batR1  = (float)b.get("polarizationResistance").asNumber(0.0);
+    ts.batTau = (float)b.get("polarizationTau").asNumber(1.0);
+    ts.batOcvN = 0;
+    if (b.has("ocv")) {
+      for (auto& m : b.get("ocv").members) {
+        const int i = std::atoi(m.first.c_str());
+        if (i < 0 || i >= TailsitterInit::MAX_OCV_POINTS) continue;
+        ts.batOcvMah[i] = (float)m.second.get("mAh").asNumber(0.0);
+        ts.batOcvV[i]   = (float)m.second.get("v").asNumber(0.0);
+        ts.batOcvN = std::max(ts.batOcvN, i + 1);
+      }
+    }
   }
 
   s.ambientTemp = (float)j.get("ambientTemp").asNumber(25.0);

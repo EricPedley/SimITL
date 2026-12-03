@@ -65,7 +65,8 @@ namespace SimITL{
         float flapFrac; // share of the strip's width on the elevon
         float twist;    // section incidence vs the root, rad, nose-up +
         float lam;      // quarter-chord sweep of the strip's panel, rad
-        float lamHinge; // hinge-line sweep of the strip's panel, rad
+        float lamHinge; // hinge-line sweep, rad
+        float xh;       // hinge chord fraction at the strip
         float gam;      // dihedral of the strip's panel, rad, tips up +
         float zUp;      // leading-edge height above the root chord plane, m
         float lift;     // fraction of its lift kept (0 past the sweep cutoff)
@@ -112,7 +113,7 @@ namespace SimITL{
       std::vector<float> mVlmSlope;   // camber-line slope angle at each point
       std::vector<char> mVlmFlap;     // panel is on the elevon
       std::vector<vec3> mVlmLa, mVlmMa, mVlmLb, mVlmMb;  // legs over the wing
-      float mVlmW2d[VLM_CHORD] = {};  // 2D circulation row (unit chord)
+      std::vector<float> mVlmW2d;     // 2D circulation rows (unit chord), per strip
       float mAspectRatio = 4.0f;
       float mWingArea = 0.0f;
       float mCdmax = 1.5f;
