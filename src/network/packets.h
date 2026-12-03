@@ -66,7 +66,6 @@ struct TailsitterInit {
   float rootHalfWidth = 0.0f;    // semi-width of the constant-chord centre strip
   float leSweepDeg = 0.0f;       // leading edge sweep of the tapered panel
   float sweepC4Deg = 0.0f;       // quarter-chord sweep, for sweep theory
-  float hingeSweepDeg = 0.0f;    // elevon hinge-line sweep (flap effectiveness)
   float twistTipDeg = 0.0f;      // geometric twist at the tip, 0 at the root;
                                  // nose-up positive (washout < 0)
   float twistExponent = 1.0f;    // twist(t) = twistTipDeg * t^n over the taper
@@ -90,7 +89,6 @@ struct TailsitterInit {
   float camberA2Break = 0.0f;
   float leSweepOuterDeg = 0.0f;
   float sweepC4OuterDeg = 0.0f;
-  float hingeSweepOuterDeg = 0.0f;
   // Section incidence at the root and the break (twistTipDeg is the tip's),
   // nose-up positive, blended root -> break -> tip on the t^twistExponent
   // scale; and the leading-edge heights of the break and tip sections above
@@ -101,7 +99,10 @@ struct TailsitterInit {
   float zTip = 0.0f;
 
   // elevons (per side, symmetric)
-  float xHinge = 0.0f;           // hinge station as fraction of local chord
+  // the hinge, straight in plan: its chord fraction at the elevon's
+  // inboard end and at its outboard end
+  float xHinge = 0.0f;
+  float xHingeOuter = 0.0f;
   float elevonInboardY = 0.0f;   // m from centreline
   float elevonOutboardY = 0.0f;  // m from centreline
   float elevonMaxDeg = 0.0f;     // geometric travel limit (linkage delta_max)
@@ -157,6 +158,17 @@ struct TailsitterInit {
   float propCp[3] = {};
   float avionicsCurrent = 0.0f;  // A drawn at the battery by FC, receiver,
                                  // servos (0.47 A fitted to flight logs)
+  // Battery as an open-circuit voltage less a resistive sag, fitted to the
+  // flight logs (flap_simulation sim/battery_fit.py): the loaded (terminal)
+  // voltage is OCV(mAh drawn) - R0 I - Vp, with dVp/dt = (R1 I - Vp) / tau
+  // the slower polarization.  batR0 = 0: the old maxVoltageSag model.
+  static constexpr int MAX_OCV_POINTS = 24;
+  float batR0 = 0.0f;            // ohm, per cell
+  float batR1 = 0.0f;            // ohm, per cell
+  float batTau = 1.0f;           // s
+  int32_t batOcvN = 0;           // 0: the built-in curve over capacity
+  float batOcvMah[MAX_OCV_POINTS] = {};  // mAh drawn from full, increasing
+  float batOcvV[MAX_OCV_POINTS] = {};    // open-circuit V per cell
   float parasiteCdA = 0.0f;      // drag area of the non-wing parts (booms,
                                  // motors, props, pod), m^2, at the CG
   // Vertical fins / winglets as flat plates in the body x-z plane: normal

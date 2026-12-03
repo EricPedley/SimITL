@@ -83,6 +83,8 @@ namespace SimITL{
     float batVoltage    = 0.0f; // in V
     // current sagged battery voltage
     float batVoltageSag = 0.0f; // in V
+    // polarization voltage of the resistive model (TailsitterInit::batR1)
+    float batVp = 0.0f;         // in V
     // current battery capacity
     double batCapacity  = 0.0f; // in mAh
 
