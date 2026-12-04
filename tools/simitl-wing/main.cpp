@@ -344,7 +344,8 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
 
   fmt::print("t,armed,m0,m1,sv0,sv1,elevL,elevR,wx,wy,wz,vx,vy,vz,posx,posy,posz,"
              "gyro0,gyro1,gyro2,pid0,pid1,pid2,rcCmd0,rcCmd1,rcCmd2,rcCmd3,"
-             "r00,r01,r02,r10,r11,r12,r20,r21,r22,rpm0,rpm1\n");
+             "r00,r01,r02,r10,r11,r12,r20,r21,r22,rpm0,rpm1,"
+             "dbg0,dbg1,dbg2,dbg3,dbg4,dbg5,dbg6,dbg7,tpaSpeed\n");
 
   const float dt = in.delta;
   float t = 0.0f;
@@ -403,7 +404,7 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
                  "{:.4f},{:.4f},{:.4f},{:.3f},{:.3f},{:.3f},"
                  "{:.0f},{:.0f},{:.0f},{:.0f},"
                  "{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},"
-                 "{:.0f},{:.0f}\n",
+                 "{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.2f}\n",
                  t, (int)o.armed, o.motorOutput[0], o.motorOutput[1],
                  o.servoOutput[0], o.servoOutput[1],
                  o.elevonDeg[0], o.elevonDeg[1],
@@ -419,7 +420,10 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
                  in.rotation[0].x, in.rotation[0].y, in.rotation[0].z,
                  in.rotation[1].x, in.rotation[1].y, in.rotation[1].z,
                  in.rotation[2].x, in.rotation[2].y, in.rotation[2].z,
-                 o.motorRpm[0], o.motorRpm[1]);
+                 o.motorRpm[0], o.motorRpm[1],
+                 o.fcDebug[0], o.fcDebug[1], o.fcDebug[2], o.fcDebug[3],
+                 o.fcDebug[4], o.fcDebug[5], o.fcDebug[6], o.fcDebug[7],
+                 o.fcTpaSpeed);
     }
     t += dt;
   }

@@ -290,6 +290,12 @@ namespace SimITL{
         simState.stateOutput.fcGyro[i] = BF::gyro.gyroADCf[i];
         simState.stateOutput.fcPidSum[i] = BF::pidData[i].Sum;
       }
+      for (int i = 0; i < 8; i++) {
+        simState.stateOutput.fcDebug[i] = BF::debug[i];
+      }
+#ifdef USE_WING
+      simState.stateOutput.fcTpaSpeed = BF::pidRuntime.tpaSpeed.speed;
+#endif
       for (int i = 0; i < 4; i++) {
         simState.stateOutput.fcRcCommand[i] = BF::rcCommand[i];
       }

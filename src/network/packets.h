@@ -385,6 +385,10 @@ struct StateOutput{
   // BF estimated attitude roll/pitch/yaw in degrees (attitude.values/10)
   float fcAttitude[3] {};
 
+  // BF debug[0..7] (debug_mode: e.g. INDI) and the fixed-wing TPA speed estimate (m/s)
+  float fcDebug[8] {};
+  float fcTpaSpeed = 0.0f;
+
   // BF rcData channels 0..7 in us after channel mapping
   float fcRcData[8] {};
 
