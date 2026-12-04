@@ -150,6 +150,7 @@ set(BETAFLIGHT_SOURCES
   flight/imu.c
   flight/pid.c
   flight/pid_init.c
+  flight/indi.c
   flight/position.c
   flight/rpm_filter.c
   #flight/feedforward.c
