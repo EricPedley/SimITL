@@ -689,7 +689,7 @@ namespace SimITL{
     // --- pass 1: per-strip flow and section parameters ----------------------
     struct StripFlow {
       vec3 cHat, sHat, nHat, zDown, cFlat;
-      float vs, v2, vn, alpha, shift, kf, flapM, flapCd, clMax, wash, dEff;
+      float vs, v2, vn, alpha, shift, kf, flapM, flapCd, clMax, wash, dEff, aQ;
       bool reversed;
     };
     const size_t n = mStrips.size();
@@ -750,6 +750,14 @@ namespace SimITL{
       // sign to the trailing-edge flap.
       q.reversed = un < 0.0f;
       q.alpha = q.reversed ? atan2f(wn, -un) : atan2f(wn, un);
+      // Pitch rate turns the onset flow along the chord: a cambered flow,
+      // which thin-airfoil theory answers with the lift of the 3/4-chord
+      // angle (aQ past the c/4 one) and a Cm_c/4 of -pi/4 aQ -- the tailless
+      // wing's pitch damping.  The lattice sees it in its right-hand side,
+      // but the stall clip replaces each strip's 2D input with the section's
+      // angle, so the section carries it (sim/wing_jax._frame)
+      q.aQ = q.reversed ? 0.0f
+           : dot(cross(wA, vec3{-0.5f * s.chord, 0.0f, 0.0f}), q.nHat) / std::max(q.vn, 0.5f);
 
       float deltaRad = 0.0f;
       float flapLiftSlope = 0.0f;
@@ -793,7 +801,7 @@ namespace SimITL{
       // zero-lift angle against the drawn chord line (LE to TE)
       const float alphaL0 = q.reversed ? 0.0f : -0.5f * s.a1 + s.a2 / 3.0f;
       // elevon as an equivalent incidence shift, so stall carries over
-      q.shift = flapLiftSlope * deltaRad / (2.0f * float(M_PI)) - alphaL0;
+      q.shift = flapLiftSlope * deltaRad / (2.0f * float(M_PI)) - alphaL0 + q.aQ;
       // the flap's share that shifts the lift curve (Cl_max) rather than
       // the incidence (airfoil_model.FLAP_CLMAX_KEEP)
       q.kf = q.reversed ? 0.0f
@@ -888,7 +896,7 @@ namespace SimITL{
       cl += 2.0f * float(M_PI) * q.kf * float(flapFade(aC, aSk));
       cl *= s.lift;
       cd += q.flapCd;
-      cm = q.reversed ? 0.0f : (cm + q.flapM) * s.lift;
+      cm = q.reversed ? 0.0f : (cm + q.flapM - 0.25f * float(M_PI) * q.aQ) * s.lift;
       const float qd = 0.5f * TS_RHO * q.v2;
       const float dA = s.chord * s.ds;                  // along the panel
       // lift perpendicular to the relative wind (-cos a, -sin a in the
