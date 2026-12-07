@@ -2,6 +2,8 @@
 #include <fmt/format.h>
 #include "bf.h"
 #include "sitl.h" // access to bf internals
+#define TS_INS_X float
+#include "flight/ts_ins.h"
 #include <array>
 
 namespace SimITL{
@@ -286,6 +288,26 @@ namespace SimITL{
       x[13] = simState.elevonDeg[0]; x[14] = simState.elevonDeg[1];
       x[15] = simState.motorsState[0].rpm; x[16] = simState.motorsState[1].rpm;   // right, left
       BF::rnnPolicySetState(x);
+      // the GPS the policy's INS fuses: a u-blox M10 at 10 Hz (latency, drift,
+      // noise: ts_ins.h's sensor model) from the true motion, every 4 ms
+      static TSSens gpsSim;
+      static float xPrev[RNN_NX];
+      static uint64_t lastUs = 0;
+      static bool started = false;
+      if (!started) {
+        TSInsParam p;
+        ts_ins_default(&p);
+        ts_sens_reset(&gpsSim, &p, 12345u, x, x + 3);
+        memcpy(xPrev, x, sizeof(xPrev));
+        lastUs = BF::micros_passed;
+        started = true;
+      }
+      if (BF::micros_passed - lastUs >= 4000) {
+        lastUs += 4000;
+        float g[3], a[3], gp[3], gv[3];
+        if (ts_sens_step(&gpsSim, xPrev, x, 0.004f, g, a, gp, gv)) BF::rnnPolicyGpsFix(gp, gv);
+        memcpy(xPrev, x, sizeof(xPrev));
+      }
     }
 
     void updateOsd(SimState& simState){
