@@ -151,6 +151,8 @@ set(BETAFLIGHT_SOURCES
   flight/pid.c
   flight/pid_init.c
   flight/indi.c
+  flight/rnn_policy.c
+  flight/rnn_policy_data.c
   flight/position.c
   flight/rpm_filter.c
   #flight/feedforward.c
@@ -264,6 +266,9 @@ target_compile_definitions(sitl PUBLIC "__REVISION__=\"1\"")
 # (same ordering as a real config.h target). USE_SERVOS and USE_ADVANCED_TPA
 # are auto-defined from it there.
 target_compile_definitions(sitl PUBLIC "USE_WING")
+# the recurrent tracking policy (flight/rnn_policy.c), engaged by
+# rnnPolicyEnable (simitl-wing --rnn, or RNN_POLICY=1) in TAILSITTER ANGLE
+target_compile_definitions(sitl PUBLIC "USE_RNN_POLICY")
 
 target_compile_definitions(sitl PUBLIC SIMULATOR_BUILD=1)
 target_compile_definitions(sitl PUBLIC "HSE_VALUE=8000000")

@@ -15,6 +15,7 @@ namespace SimITL{
 
       #include "flight/imu.h"
       #include "flight/pid.h"
+      #include "flight/rnn_policy.h"
       #include "fc/rc_controls.h"
 
       #include "scheduler/scheduler.h"

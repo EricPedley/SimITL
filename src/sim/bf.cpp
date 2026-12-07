@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <fmt/format.h>
 #include "bf.h"
 #include "sitl.h" // access to bf internals
@@ -240,6 +241,53 @@ namespace SimITL{
 #endif
     }
 
+    // the recurrent policy's state (flight/rnn_policy.h), in the training
+    // plant's frames (flap_simulation sim/mpc/plant.py state_from_log): world
+    // y up; attitude body (aero: x nose, y right, z belly) -> world; body rates
+    void updateRnnPolicy(const SimState& simState){
+      static int enabled = -1;
+      if (enabled < 0) {
+        const char* e = std::getenv("RNN_POLICY");
+        enabled = (e && e[0] == '1') ? 1 : 0;
+        BF::rnnPolicyEnable = enabled == 1;
+      }
+      if (!enabled) return;
+      const StateInput& in = simState.stateInput;
+      const Vec3F* r = in.rotation;   // rows: sim body (x port, y dorsal, z nose) -> world
+      const float Rs[3][3] = {{r[0].x, r[0].y, r[0].z}, {r[1].x, r[1].y, r[1].z}, {r[2].x, r[2].y, r[2].z}};
+      float Ra[3][3];                 // Rsim SIM_TO_AERO^T
+      for (int a = 0; a < 3; a++) {
+        Ra[a][0] = Rs[a][2];
+        Ra[a][1] = -Rs[a][0];
+        Ra[a][2] = -Rs[a][1];
+      }
+      float x[RNN_NX] = {};   // (the PWM filter states, unused by the policy, stay 0)
+      x[0] = in.position.x; x[1] = in.position.y; x[2] = in.position.z;
+      x[3] = in.linearVelocity.x; x[4] = in.linearVelocity.y; x[5] = in.linearVelocity.z;
+      // quaternion (w, x, y, z) of Ra (plant.py rot2q)
+      const float tr = Ra[0][0] + Ra[1][1] + Ra[2][2];
+      float q[4];
+      if (tr > 0.0f) {
+        const float s = std::sqrt(tr + 1.0f) * 2.0f;
+        q[0] = 0.25f * s; q[1] = (Ra[2][1] - Ra[1][2]) / s; q[2] = (Ra[0][2] - Ra[2][0]) / s; q[3] = (Ra[1][0] - Ra[0][1]) / s;
+      } else if (Ra[0][0] > Ra[1][1] && Ra[0][0] > Ra[2][2]) {
+        const float s = std::sqrt(1.0f + Ra[0][0] - Ra[1][1] - Ra[2][2]) * 2.0f;
+        q[0] = (Ra[2][1] - Ra[1][2]) / s; q[1] = 0.25f * s; q[2] = (Ra[0][1] + Ra[1][0]) / s; q[3] = (Ra[0][2] + Ra[2][0]) / s;
+      } else if (Ra[1][1] > Ra[2][2]) {
+        const float s = std::sqrt(1.0f + Ra[1][1] - Ra[0][0] - Ra[2][2]) * 2.0f;
+        q[0] = (Ra[0][2] - Ra[2][0]) / s; q[1] = (Ra[0][1] + Ra[1][0]) / s; q[2] = 0.25f * s; q[3] = (Ra[1][2] + Ra[2][1]) / s;
+      } else {
+        const float s = std::sqrt(1.0f + Ra[2][2] - Ra[0][0] - Ra[1][1]) * 2.0f;
+        q[0] = (Ra[1][0] - Ra[0][1]) / s; q[1] = (Ra[0][2] + Ra[2][0]) / s; q[2] = (Ra[1][2] + Ra[2][1]) / s; q[3] = 0.25f * s;
+      }
+      for (int i = 0; i < 4; i++) x[6 + i] = q[i];
+      const float wW[3] = {in.angularVelocity.x, in.angularVelocity.y, in.angularVelocity.z};
+      for (int i = 0; i < 3; i++) x[10 + i] = Ra[0][i] * wW[0] + Ra[1][i] * wW[1] + Ra[2][i] * wW[2];
+      x[13] = simState.elevonDeg[0]; x[14] = simState.elevonDeg[1];
+      x[15] = simState.motorsState[0].rpm; x[16] = simState.motorsState[1].rpm;   // right, left
+      BF::rnnPolicySetState(x);
+    }
+
     void updateOsd(SimState& simState){
       bool osdChanged = false;
       for (int y = 0; y < VIDEO_LINES; y++) {
@@ -258,6 +306,7 @@ namespace SimITL{
       updateGyroAcc(simState);
       updateGps(simState);
       updateEscTelemetry(simState);
+      updateRnnPolicy(simState);
 
       if (BF::sleep_timer > 0) {
         BF::sleep_timer -= dt;
