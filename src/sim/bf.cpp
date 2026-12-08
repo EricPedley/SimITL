@@ -252,6 +252,8 @@ namespace SimITL{
         const char* e = std::getenv("RNN_POLICY");
         enabled = (e && e[0] == '1') ? 1 : 0;
         BF::rnnPolicyEnable = enabled == 1;
+        if (const char* y = std::getenv("RNN_YAW0_DEG")) BF::rnnPolicyInitYawErr = std::atof(y) * 0.0174532925f;
+        if (const char* y = std::getenv("RNN_YAW_SIGMA_DEG")) BF::rnnPolicyInitYawSigma = std::atof(y) * 0.0174532925f;
       }
       if (!enabled) return;
       const StateInput& in = simState.stateInput;
