@@ -122,7 +122,7 @@ set(BETAFLIGHT_SOURCES
   sensors/gyro.c
   sensors/gyro_init.c
   sensors/boardalignment.c
-  #sensors/battery.c
+  sensors/battery.c
   sensors/barometer.c
   sensors/voltage.c
   sensors/current.c
@@ -154,6 +154,13 @@ set(BETAFLIGHT_SOURCES
   flight/rnn_policy.c
   flight/rnn_policy_data.c
   flight/position.c
+  flight/position_estimator.c
+  flight/position_filter.c
+  flight/position_nav.c
+  flight/launch_wing.c
+  io/serial_feature_map.c
+  sensors/sensors.c
+  drivers/compass/compass_virtual.c
   flight/rpm_filter.c
   #flight/feedforward.c
   flight/gps_rescue_multirotor.c
@@ -271,6 +278,8 @@ target_compile_definitions(sitl PUBLIC "USE_WING")
 target_compile_definitions(sitl PUBLIC "USE_RNN_POLICY")
 
 target_compile_definitions(sitl PUBLIC SIMULATOR_BUILD=1)
+# Betaflight 2026 gates its simulator paths (virtual sensor scales, the injected attitude, ...) on ENABLE_SIMULATOR
+target_compile_definitions(sitl PUBLIC ENABLE_SIMULATOR=1)
 target_compile_definitions(sitl PUBLIC "HSE_VALUE=8000000")
 target_compile_definitions(sitl PUBLIC "FLASH_SIZE=2048")
 

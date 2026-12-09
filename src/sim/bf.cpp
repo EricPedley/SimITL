@@ -102,7 +102,7 @@ namespace SimITL{
       // previousPidSetpoint during max-rate steps, which shows up as phantom
       // roll/pitch setpoints in blackbox logs. Disable them so the logged
       // setpoint is the stick-derived rate reference.
-      currentPidProfile->abs_control_gain = 0;
+      // (upstream removed absolute control)
       currentPidProfile->iterm_rotation = 0;
       pidInit(currentPidProfile);
 #ifdef USE_BLACKBOX

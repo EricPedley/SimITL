@@ -39,7 +39,7 @@ namespace SimITL{
 
       #include "io/gps.h"
 
-      #include "sensors/battery_fake.h"
+      #include "sensors/battery.h"
 
       #include "build/debug.h"
 

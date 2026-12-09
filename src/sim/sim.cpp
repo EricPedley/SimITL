@@ -83,7 +83,9 @@ namespace SimITL{
 
     fmt::print("Initializing betaflight\n");
     BF::setEepromFileName((const char *)stateInit.eepromName);
-    BF::init();
+    BF::initPhase1();   // (upstream split init() into phases)
+    BF::initPhase2();
+    BF::initPhase3();
 
     start = hr_clock::now();
   }

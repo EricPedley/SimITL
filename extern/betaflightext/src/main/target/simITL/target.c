@@ -39,6 +39,7 @@
 #include "drivers/system.h"
 #include "drivers/time.h"
 #include "drivers/pwm_output.h"
+#include "drivers/servo_impl.h"
 #include "drivers/pwm_output_impl.h"
 #include "drivers/dshot.h"
 #include "drivers/dshot_command.h"
@@ -91,8 +92,9 @@ void timerInit(void)
     printf("[timer]Init...\n");
 }
 
-void timerStart(TIM_TypeDef *tim)
+void timerStart(const timerHardware_t *timHw)
 {
+    UNUSED(timHw);
 }
 
 void failureMode(failureMode_e mode)
@@ -218,6 +220,26 @@ static void pwmCompleteMotorUpdate(void)
     if (featureIsEnabled(FEATURE_3D)) {
         outScale = 500.0;
     }
+}
+
+// (upstream renamed pwmWriteServo; both kept)
+void servoWrite(uint8_t index, float value)
+{
+    servosPwm[index] = value;
+}
+
+bool usbCableIsActive(void)
+{
+    return false;
+}
+
+bool usbCableIsInserted(void)
+{
+    return false;
+}
+
+void EXTIInit(void)
+{
 }
 
 void pwmWriteServo(uint8_t index, float value)
@@ -592,18 +614,19 @@ void configUnlock(void)
     loadEEPROMFromFile();
 }
 
-void configLock(void)
+configStreamerResult_e configLock(void)
 {
     // flush & close
-    if (eepromFd != NULL) {
-        fseek(eepromFd, 0, SEEK_SET);
-        int wrote = fwrite(eepromData, 1, sizeof(eepromData), eepromFd);
-        fclose(eepromFd);
-        eepromFd = NULL;
-        printf("[FLASH_Lock] saved '%s size: %d'\n", EEPROM_FILENAME, wrote);
-    } else {
+    if (eepromFd == NULL) {
         fprintf(stderr, "[FLASH_Lock] eeprom is not unlocked\n");
+        return CONFIG_RESULT_FAILURE;
     }
+    fseek(eepromFd, 0, SEEK_SET);
+    int wrote = fwrite(eepromData, 1, sizeof(eepromData), eepromFd);
+    fclose(eepromFd);
+    eepromFd = NULL;
+    printf("[FLASH_Lock] saved '%s size: %d'\n", EEPROM_FILENAME, wrote);
+    return wrote == (int)sizeof(eepromData) ? CONFIG_RESULT_SUCCESS : CONFIG_RESULT_FAILURE;
 }
 
 configStreamerResult_e configWriteWord(uintptr_t address, config_streamer_buffer_type_t *buffer)
@@ -629,34 +652,24 @@ void IOConfigGPIO(IO_t io, ioConfig_t cfg)
 
 bool IORead(IO_t io)
 {
-    if (!io) {
-        return false;
-    }
-    return (IO_GPIO(io)->IDR & IO_Pin(io));
+    UNUSED(io);
+    return false;
 }
 
 void IOWrite(IO_t io, bool hi)
 {
-    if (!io) {
-        return;
-    }
-    IO_GPIO(io)->BSRR = IO_Pin(io) << (hi ? 0 : 16);
+    UNUSED(io);
+    UNUSED(hi);
 }
 
 void IOHi(IO_t io)
 {
-    if (!io) {
-        return;
-    }
-    IO_GPIO(io)->BSRR = IO_Pin(io);
+    UNUSED(io);
 }
 
 void IOLo(IO_t io)
 {
-    if (!io) {
-        return;
-    }
-    IO_GPIO(io)->BRR = IO_Pin(io);
+    UNUSED(io);
 }
 
 void IOInitGlobal(void)
@@ -670,23 +683,9 @@ IO_t IOGetByTag(ioTag_t tag)
     return NULL;
 }
 
-const mcuTypeInfo_t *getMcuTypeInfo(void)
-{
-    static const mcuTypeInfo_t info = { .id = MCU_TYPE_SIMULATOR, .name = "SIMULATOR" };
-    return &info;
-}
-
 void IOToggle(IO_t io)
 {
-    if (!io) {
-        return;
-    }
-
-    uint32_t mask = IO_Pin(io);
-    if (IO_GPIO(io)->ODR & mask) {
-        mask <<= 16; // bit is set, shift mask to reset half
-    }
-    IO_GPIO(io)->BSRR = mask;
+    UNUSED(io);
 }
 
 
@@ -718,8 +717,10 @@ void systemInit(void) {
 void systemReset(void) {
   printf("[system] Reset!\n");
 
-  //reinits BF
-  init();
+  //reinits BF (upstream split init() into phases)
+  initPhase1();
+  initPhase2();
+  initPhase3();
   // exit(0);
 }
 
@@ -775,10 +776,8 @@ char *strsep(char **stringp, const char *delim) {
 
 int IO_GPIOPortIdx(IO_t io)
 {
-    if (!io) {
-        return -1;
-    }
-    return (((size_t)IO_GPIO(io) - GPIOA_BASE) >> 10);
+    UNUSED(io);    // the simulator has no GPIO ports
+    return 0;
 }
 
 bool useDshotTelemetry = false;

@@ -66,6 +66,9 @@ extern char* EEPROM_FILENAME;
 
 #undef TASK_GYROPID_DESIRED_PERIOD
 #define TASK_GYROPID_DESIRED_PERIOD     250 //4k
+// Betaflight 2026 gives the virtual gyro a fixed rate (1 kHz by default); SimITL's
+// physics runs at 8 kHz and the FC samples at 8 kHz, as the old generic default did
+#define VIRTUAL_GYRO_SAMPLE_RATE_HZ     8000
 
 #undef SCHEDULER_DELAY_LIMIT
 #define SCHEDULER_DELAY_LIMIT           1

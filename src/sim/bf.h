@@ -14,7 +14,9 @@ namespace SimITL{
   namespace BF{
     extern "C" {
       // betaflight's init
-      extern void init(void);
+      extern void initPhase1(void);   // (upstream split init() into phases)
+      extern void initPhase2(void);
+      extern void initPhase3(void);
       extern void scheduler(void);
       extern bool getBeeper(void);
     }
