@@ -157,6 +157,10 @@ set(BETAFLIGHT_SOURCES
   flight/position_estimator.c
   flight/position_filter.c
   flight/position_nav.c
+  flight/flight_plan_nav.c
+  flight/flight_plan_nav_wing.c
+  flight/flight_plan_capture.c
+  flight/landing_wing.c
   flight/launch_wing.c
   io/serial_feature_map.c
   sensors/sensors.c

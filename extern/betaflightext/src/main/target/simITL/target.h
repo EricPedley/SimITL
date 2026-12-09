@@ -95,6 +95,7 @@ extern char* EEPROM_FILENAME;
 #define USE_GPS_NMEA
 #define USE_GPS_UBLOX
 #define USE_GPS_RESCUE
+#define USE_FLIGHT_PLAN          // the MAVLink mission's waypoints: the recurrent policy's course
 
 #define USE_BLACKBOX
 
@@ -183,6 +184,7 @@ extern char* EEPROM_FILENAME;
 #undef USE_SERIAL_4WAY_SK_BOOTLOADER
 
 #define USE_GPS_RESCUE
+#define USE_FLIGHT_PLAN          // the MAVLink mission's waypoints: the recurrent policy's course
 //#define USE_CLI_DEBUG_PRINT
 
 // cli register dump ?

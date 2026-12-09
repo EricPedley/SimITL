@@ -187,40 +187,36 @@ namespace SimITL{
           simState.rotation[1]);
     }
 
+    // the GPS solution (gpsSol, as Betaflight's MSP GPS provider takes it: gps_provider =
+    // MSP): with RNN_POLICY=1 a u-blox M10 at 10 Hz from the true motion (ts_ins.h's sensor
+    // model: latency, drift, noise; rnnGpsFix below), otherwise the exact position every
+    // step.  Geodetic from the sim world (x east, y up, z south: right-handed, as its physics)
+    static int rnnEnabled = -1;
+    static void writeGps(const SimState& simState, const float p[3], const float v[3]){
+      const float M_PER_E7 = 0.01113195f;
+      const float cosLat0 = std::cos(simState.stateInit.gps.lat * 1e-7f * float(M_PI) / 180.0f);
+      BF::gpsSetFixState(true);
+      BF::gpsSol.numSat = 12;
+      BF::gpsSol.llh.lat = simState.stateInit.gps.lat + int32_t(std::lround(-p[2] / M_PER_E7));
+      BF::gpsSol.llh.lon = simState.stateInit.gps.lon + int32_t(std::lround(p[0] / (M_PER_E7 * cosLat0)));
+      BF::gpsSol.llh.altCm = simState.stateInit.gps.alt + int32_t(std::lround(p[1] * 100.0f));
+      BF::gpsSol.velned.velN = int16_t(std::lround(-v[2] * 100.0f));
+      BF::gpsSol.velned.velE = int16_t(std::lround(v[0] * 100.0f));
+      BF::gpsSol.velned.velD = int16_t(std::lround(-v[1] * 100.0f));
+      BF::gpsSol.groundSpeed = uint16_t(std::lround(std::sqrt(v[0] * v[0] + v[2] * v[2]) * 100.0f));
+      BF::gpsSol.speed3d = uint16_t(std::lround(std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) * 100.0f));
+      BF::gpsSol.groundCourse = uint16_t((int(std::lround(std::atan2(v[0], -v[2]) * 1800.0f / float(M_PI))) + 3600) % 3600);
+      BF::gpsSol.time += 100;
+      BF::gpsSol.navIntervalMs = 100;
+      BF::GPS_update |= BF::GPS_MSP_UPDATE;
+    }
+
     void updateGps(const SimState& simState){
-      const auto DISTANCE_BETWEEN_TWO_LONGITUDE_POINTS_AT_EQUATOR_IN_HUNDREDS_OF_KILOMETERS = 1.113195f;
-      const auto cosLon0 = 0.63141842418f;
-
-      // set gps:
-      static int64_t last_millis = 0;
-      int64_t millis = BF::micros_passed / 1000;
-
-      //if (millis - last_millis > 100) {
-      {
-        vec3 pos;
-        copy(pos, simState.stateInput.position);
-
-        BF::EnableState(BF::GPS_FIX);
-        BF::gpsSol.numSat = 10;
-        BF::gpsSol.llh.lat =
-            int32_t(
-                pos[2] * 100 /
-                DISTANCE_BETWEEN_TWO_LONGITUDE_POINTS_AT_EQUATOR_IN_HUNDREDS_OF_KILOMETERS) +
-            simState.stateInit.gps.lat;
-        BF::gpsSol.llh.lon =
-            int32_t(
-                pos[0] * 100 /
-                (cosLon0 *
-                 DISTANCE_BETWEEN_TWO_LONGITUDE_POINTS_AT_EQUATOR_IN_HUNDREDS_OF_KILOMETERS)) +
-            simState.stateInit.gps.lon;
-        BF::gpsSol.llh.altCm = int32_t(pos[1] * 100) + simState.stateInit.gps.alt;
-        vec3 linearVelocity;
-        copy(linearVelocity, simState.stateInput.linearVelocity);
-        BF::gpsSol.groundSpeed = uint16_t(length(linearVelocity) * 100);
-        BF::GPS_update |= BF::GPS_MSP_UPDATE;
-
-        last_millis = millis;
-      }
+      if (rnnEnabled == 1) return;   // updateRnnPolicy's M10
+      const Vec3F& pos = simState.stateInput.position;
+      const Vec3F& vel = simState.stateInput.linearVelocity;
+      const float p[3] = {pos.x, pos.y, pos.z}, v[3] = {vel.x, vel.y, vel.z};
+      writeGps(simState, p, v);
     }
 
     // Feed the emulated bidirectional DSHOT telemetry: report each motor's
@@ -234,8 +230,16 @@ namespace SimITL{
         return;
       }
       const int polePairs = std::max(1, (int)motorConfig()->motorPoleCount / 2);
+      // the tailsitter keeps its per-side state in motorsState[side] (right, left) and
+      // drives side s from Betaflight motor motorIndex[s]: report each output's own side
+      float rpm[4];
+      for (int i = 0; i < 4; i++) rpm[i] = simState.motorsState[i].rpm;
+      for (int s = 0; s < 2; s++) {
+        const int m = simState.stateInit.tailsitter.motorIndex[s];
+        if (m >= 0 && m < 4) rpm[m] = simState.motorsState[s].rpm;
+      }
       for (int i = 0; i < 4; i++) {
-        sitlDshotTelemetryFeedErpm(i, std::fabs(simState.motorsState[i].rpm) * polePairs);
+        sitlDshotTelemetryFeedErpm(i, std::fabs(rpm[i]) * polePairs);
       }
       sitlDshotTelemetryFeedDone();
 #else
@@ -247,15 +251,15 @@ namespace SimITL{
     // plant's frames (flap_simulation sim/mpc/plant.py state_from_log): world
     // y up; attitude body (aero: x nose, y right, z belly) -> world; body rates
     void updateRnnPolicy(const SimState& simState){
-      static int enabled = -1;
-      if (enabled < 0) {
+      if (rnnEnabled < 0) {
         const char* e = std::getenv("RNN_POLICY");
-        enabled = (e && e[0] == '1') ? 1 : 0;
-        BF::rnnPolicyEnable = enabled == 1;
-        if (const char* y = std::getenv("RNN_YAW0_DEG")) BF::rnnPolicyInitYawErr = std::atof(y) * 0.0174532925f;
-        if (const char* y = std::getenv("RNN_YAW_SIGMA_DEG")) BF::rnnPolicyInitYawSigma = std::atof(y) * 0.0174532925f;
+        rnnEnabled = (e && e[0] == '1') ? 1 : 0;
+        BF::rnnPolicyEnable = rnnEnabled == 1;
+        // RNN_TEST_START=1: engage from the true state (the training env's converged filter)
+        const char* t = std::getenv("RNN_TEST_START");
+        BF::rnnPolicyTestStart = t && t[0] == '1';
       }
-      if (!enabled) return;
+      if (!rnnEnabled) return;
       const StateInput& in = simState.stateInput;
       const Vec3F* r = in.rotation;   // rows: sim body (x port, y dorsal, z nose) -> world
       const float Rs[3][3] = {{r[0].x, r[0].y, r[0].z}, {r[1].x, r[1].y, r[1].z}, {r[2].x, r[2].y, r[2].z}};
@@ -290,8 +294,8 @@ namespace SimITL{
       x[13] = simState.elevonDeg[0]; x[14] = simState.elevonDeg[1];
       x[15] = simState.motorsState[0].rpm; x[16] = simState.motorsState[1].rpm;   // right, left
       BF::rnnPolicySetState(x);
-      // the GPS the policy's INS fuses: a u-blox M10 at 10 Hz (latency, drift,
-      // noise: ts_ins.h's sensor model) from the true motion, every 4 ms
+      // the GPS: a u-blox M10 at 10 Hz (latency, drift, noise: ts_ins.h's sensor
+      // model) from the true motion, every 4 ms, into gpsSol
       static TSSens gpsSim;
       static float xPrev[RNN_NX];
       static uint64_t lastUs = 0;
@@ -307,7 +311,7 @@ namespace SimITL{
       if (BF::micros_passed - lastUs >= 4000) {
         lastUs += 4000;
         float g[3], a[3], gp[3], gv[3];
-        if (ts_sens_step(&gpsSim, xPrev, x, 0.004f, g, a, gp, gv)) BF::rnnPolicyGpsFix(gp, gv);
+        if (ts_sens_step(&gpsSim, xPrev, x, 0.004f, g, a, gp, gv)) writeGps(simState, gp, gv);
         memcpy(xPrev, x, sizeof(xPrev));
       }
     }
