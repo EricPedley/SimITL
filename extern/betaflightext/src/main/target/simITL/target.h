@@ -149,7 +149,6 @@ extern char* EEPROM_FILENAME;
 
 #undef USE_RX_PPM
 #undef USE_RX_PWM
-#undef USE_SERIALRX
 #undef USE_SERIALRX_CRSF
 #undef USE_SERIALRX_GHST
 #undef USE_SERIALRX_IBUS
@@ -163,7 +162,6 @@ extern char* EEPROM_FILENAME;
 #undef USE_TELEMETRY_FRSKY_HUB
 #undef USE_TELEMETRY_HOTT
 #undef USE_TELEMETRY_SMARTPORT
-#undef USE_TELEMETRY_MAVLINK
 #undef USE_RESOURCE_MGMT
 //#undef USE_CMS
 #undef USE_TELEMETRY_CRSF
@@ -173,6 +171,13 @@ extern char* EEPROM_FILENAME;
 #undef USE_TELEMETRY_SRXL
 #undef USE_SERIALRX_JETIEXBUS
 #undef USE_VTX_COMMON
+
+// MAVLink as the radio link (ELRS MAVLink mode: RC_CHANNELS_OVERRIDE in, telemetry and the
+// mission protocol both ways) on a SITL UART -- its websocket, port 5760 + UART index
+#define USE_SERIALRX
+#define USE_SERIALRX_MAVLINK
+#define USE_TELEMETRY
+#define USE_TELEMETRY_MAVLINK
 #undef USE_VTX_CONTROL
 #undef USE_VTX_SMARTAUDIO
 #undef USE_VTX_TRAMP

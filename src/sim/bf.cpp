@@ -5,6 +5,7 @@
 #define TS_INS_X float
 #include "flight/ts_ins.h"
 #include <array>
+#include <string>
 
 namespace SimITL{
   #define USE_QUAT_ORIENTATION
@@ -126,6 +127,14 @@ namespace SimITL{
 
     void setRcData(const float (&data)[8])
     {
+      // RC_SOURCE=mavlink: the sticks come over a serial RX as on the FC (serialrx_provider =
+      // MAVLINK on a UART's websocket: ELRS MAVLink mode's RC_CHANNELS_OVERRIDE), not from the sim
+      static int fromSim = -1;
+      if (fromSim < 0) {
+        const char* e = std::getenv("RC_SOURCE");
+        fromSim = (e && std::string(e) == "mavlink") ? 0 : 1;
+      }
+      if (!fromSim) return;
       uint32_t timeUs = BF::micros_passed & 0xFFFFFFFF;
 
       std::array<uint16_t, 8> rcData;

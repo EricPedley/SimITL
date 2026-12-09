@@ -446,7 +446,10 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
 // airframe's height above the ground.
 //
 //   simitl-wing flight --wing W --eeprom E --plan plan.csv [--w20 m/s --wind-dir deg
-//       --gust-vref m/s --wind-h0 m --seed n --yaw0 deg --logms ms]
+//       --gust-vref m/s --wind-h0 m --seed n --yaw0 deg --logms ms --hand TILT,T --realtime]
+// --hand: hand-held 1.5 m up at up to TILT deg from nose-up (wobbling), thrown at plan time T.
+// --realtime: paced to the wall clock, for a ground station on a UART's websocket (RC_SOURCE=
+// mavlink: the sticks from it too, as ELRS MAVLink mode's RX delivers them).
 //
 // plan.csv rows "t,x,y,z,rnn" (t from arming, s): the pilot's target position
 // (world, y up, the takeoff spot at the origin) and the RNN switch, each held until
@@ -507,7 +510,9 @@ struct Dryden {
 
 static float gW20 = 0.0f, gWindDir = 0.0f, gGustVref = 8.0f, gWindH0 = 10.0f, gYaw0 = 0.0f;
 static unsigned gSeed = 1;
-static float gRollSign = 1.0f;   // --roll-sign: the roll stick's sense about the nose in TAILSITTER ANGLE
+static float gRollSign = 1.0f;
+static float gHandTilt = -1.0f, gHandLaunch = 0.0f;
+static bool gRealtime = false;   // --realtime: paced to the wall clock (a ground station on a SITL UART)   // --hand TILT,T: hand-held, thrown at plan time T   // --roll-sign: the roll stick's sense about the nose in TAILSITTER ANGLE
 static std::string gPlanPath;
 
 static int runFlight(const std::string& wingPath, const std::string& eeprom) {
@@ -543,7 +548,31 @@ static int runFlight(const std::string& wingPath, const std::string& eeprom) {
   in.rotation[1] = { 0.0f, 0.0f, 1.0f};
   in.rotation[2] = {-sy, -cy, 0.0f};
   in.position = {0.0f, 0.0f, 0.0f};
+  const bool hand = gHandTilt >= 0.0f;
+  std::mt19937 handRng(gSeed * 7919u + 13u);
+  std::normal_distribution<float> handN(0.0f, 1.0f);
+  if (hand) {
+    // held 1.5 m up, tilted up to gHandTilt deg from nose-up about a random horizontal axis
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    const float tilt = gHandTilt * float(M_PI) / 180.0f * u01(handRng), ax = 2.0f * float(M_PI) * u01(handRng);
+    const vec3 k{std::cos(ax), 0.0f, std::sin(ax)};
+    mat3 R0;
+    copy(R0, in.rotation);
+    // Rodrigues about world axis k: R = Rk R0
+    const float c = std::cos(tilt), s_ = std::sin(tilt);
+    mat3 Rk;
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++)
+        Rk[i][j] = (i == j ? c : 0.0f) + (1.0f - c) * k[i] * k[j];
+    Rk[0][1] += -s_ * k[2]; Rk[0][2] += s_ * k[1];
+    Rk[1][0] += s_ * k[2];  Rk[1][2] += -s_ * k[0];
+    Rk[2][0] += -s_ * k[1]; Rk[2][1] += s_ * k[0];
+    copy(in.rotation, Rk * R0);
+    in.position.y = 1.5f;
+  }
   const Vec3F groundRot[3] = {in.rotation[0], in.rotation[1], in.rotation[2]};
+  vec3 handW{0.0f, 0.0f, 0.0f};                 // the hand's wobble, world rate (rad/s)
+  bool held = hand;
 
   Dryden wind;
   wind.init(gW20, gWindDir, gGustVref, gWindH0, gSeed);
@@ -560,6 +589,7 @@ static int runFlight(const std::string& wingPath, const std::string& eeprom) {
   size_t seenHead = 0;
   const float dur = plan.back()[0] + BOOT + 2.0f;
   float t = 0.0f, thrI = 0.0f, pI[2] = {0.0f, 0.0f};
+  const auto wallStart = std::chrono::steady_clock::now();
   bool onGround = true, wasArmed = false;
   long step = 0;
   while (running && t < dur) {
@@ -608,9 +638,22 @@ static int runFlight(const std::string& wingPath, const std::string& eeprom) {
         in.rcData[2] = std::clamp(0.42f + thrI + 0.08f * ez - 0.15f * sv[4], -1.0f, 1.0f);
       }
     }
+    if (held && st >= gHandLaunch && wasArmed) {
+      // thrown: forward along the belly's horizontal direction, a little up
+      held = false;
+      onGround = false;
+      const float bx = -in.rotation[0].y, bz = -in.rotation[2].y, bn = std::sqrt(bx * bx + bz * bz) + 1e-6f;
+      in.linearVelocity = {3.0f * bx / bn, 1.0f, 3.0f * bz / bn};
+    }
+    if (held) {
+      // the hand: the position pinned, a slow wobble of the attitude (~0.3 rad/s)
+      // (Ornstein-Uhlenbeck, tau 0.5 s, std 0.3 rad/s per axis)
+      for (int i = 0; i < 3; i++) handW[i] += -2.0f * handW[i] * dt + 0.6f * handN(handRng) * std::sqrt(dt);
+      in.rcData[2] = -1.0f;                     // throttle low until thrown
+    }
     wind.step(dt);
-    in.wind = onGround ? Vec3F{0.0f, 0.0f, 0.0f} : wind.world(in.position.y);
-    in.contact = onGround ? 1 : 0;
+    in.wind = (onGround || held) ? Vec3F{0.0f, 0.0f, 0.0f} : wind.world(in.position.y);
+    in.contact = (onGround || held) ? 1 : 0;
 
     simitl_update(in);
     const StateOutput& o = simitl_get_state();
@@ -623,8 +666,12 @@ static int runFlight(const std::string& wingPath, const std::string& eeprom) {
     in.position.x += o.linearVelocity.x * dt;
     in.position.y += o.linearVelocity.y * dt;
     in.position.z += o.linearVelocity.z * dt;
-    // the ground: at rest on it until the thrust lifts it
-    if (in.position.y <= 0.0f) {
+    if (held) {
+      // in the hand: pinned, wobbling
+      in.position = {0.0f, 1.5f, 0.0f};
+      in.linearVelocity = {0.0f, 0.0f, 0.0f};
+      in.angularVelocity = {handW[0], handW[1], handW[2]};
+    } else if (in.position.y <= 0.0f) {
       in.position.y = 0.0f;
       if (in.linearVelocity.y <= 0.0f) {
         onGround = true;
@@ -655,6 +702,9 @@ static int runFlight(const std::string& wingPath, const std::string& eeprom) {
                  o.fcDebug[0], o.fcDebug[1], o.fcDebug[2], o.fcDebug[3],
                  o.fcDebug[4], o.fcDebug[5], o.fcDebug[6], o.fcDebug[7],
                  in.wind.x, in.wind.y, in.wind.z, (int)onGround);
+    }
+    if (gRealtime && step % 10 == 0) {
+      std::this_thread::sleep_until(wallStart + std::chrono::microseconds((long long)(t * 1e6)));
     }
     t += dt;
   }
@@ -733,6 +783,11 @@ int main(int argc, char** argv) {
     else if (a == "--seed") gSeed = (unsigned)std::stoul(val("seed"));
     else if (a == "--yaw0") gYaw0 = std::stof(val("yaw0"));
     else if (a == "--roll-sign") gRollSign = std::stof(val("roll-sign"));
+    else if (a == "--realtime") gRealtime = true;
+    else if (a == "--hand") {
+      std::string v = val("hand");
+      sscanf(v.c_str(), "%f,%f", &gHandTilt, &gHandLaunch);
+    }
     else if (a == "--thr") gThrottle = std::stof(val("thr"));
     else if (a == "--hold") gHoldUntil = std::stof(val("hold"));
     else if (a == "--inj") {

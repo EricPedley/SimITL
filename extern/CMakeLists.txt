@@ -114,6 +114,11 @@ set(BETAFLIGHT_SOURCES
   rx/msp.c
   rx/msp_override.c
   rx/rc_stats.c
+  rx/mavlink.c
+  telemetry/telemetry.c
+  telemetry/mavlink.c
+  telemetry/mavlink_helpers.c
+  telemetry/mavlink_mission.c
 
   sensors/initialisation.c
   sensors/compass.c
@@ -291,6 +296,7 @@ target_compile_definitions(sitl PUBLIC "FLASH_SIZE=2048")
 target_include_directories(sitl PUBLIC betaflightext/src/main)
 target_include_directories(sitl PUBLIC betaflightext/src/main/target/simITL)
 target_include_directories(sitl PUBLIC betaflight/lib/main/dyad)
+target_include_directories(sitl PUBLIC betaflight/lib/modules/mavlink)
 target_include_directories(sitl PUBLIC betaflight/src/main)
 target_include_directories(sitl PUBLIC betaflight/src/platform/SIMULATOR/include)
 target_include_directories(sitl PUBLIC libwebsockets/include)
