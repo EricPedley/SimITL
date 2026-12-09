@@ -507,6 +507,7 @@ struct Dryden {
 
 static float gW20 = 0.0f, gWindDir = 0.0f, gGustVref = 8.0f, gWindH0 = 10.0f, gYaw0 = 0.0f;
 static unsigned gSeed = 1;
+static float gRollSign = 1.0f;   // --roll-sign: the roll stick's sense about the nose in TAILSITTER ANGLE
 static std::string gPlanPath;
 
 static int runFlight(const std::string& wingPath, const std::string& eeprom) {
@@ -582,16 +583,26 @@ static int runFlight(const std::string& wingPath, const std::string& eeprom) {
         // the belly and right wing, horizontal (sim body: x port, y dorsal; rows -> world)
         const float bel[2] = {-in.rotation[0].y, -in.rotation[2].y}, rgt[2] = {-in.rotation[0].x, -in.rotation[2].x};
         // (and an integral: the pilot trims out the hover's drift)
-        pI[0] = std::clamp(pI[0] + 0.08f * (r[1] - sv[0]) * dt, -3.0f, 3.0f);
-        pI[1] = std::clamp(pI[1] + 0.08f * (r[3] - sv[2]) * dt, -3.0f, 3.0f);
+        pI[0] = std::clamp(pI[0] + 0.15f * (r[1] - sv[0]) * dt, -6.0f, 6.0f);
+        pI[1] = std::clamp(pI[1] + 0.15f * (r[3] - sv[2]) * dt, -6.0f, 6.0f);
         const float ax = 0.5f * (r[1] - sv[0]) - 1.3f * sv[3] + pI[0], az = 0.5f * (r[3] - sv[2]) - 1.3f * sv[5] + pI[1];
-        const float an = std::sqrt(ax * ax + az * az), sc = an > 4.0f ? 4.0f / an : 1.0f;
+        const float an = std::sqrt(ax * ax + az * az), sc = an > 7.0f ? 7.0f / an : 1.0f;
         const float nb = std::sqrt(bel[0] * bel[0] + bel[1] * bel[1]) + 1e-6f;
         const float nr = std::sqrt(rgt[0] * rgt[0] + rgt[1] * rgt[1]) + 1e-6f;
         const float aB = sc * (ax * bel[0] + az * bel[1]) / nb, aR = sc * (ax * rgt[0] + az * rgt[1]) / nr;
         const float lim = 45.0f * float(M_PI) / 180.0f;
         in.rcData[1] = std::clamp(std::atan(aB / 9.81f) / lim, -1.0f, 1.0f);    // pitch: tilt to the belly
         in.rcData[3] = std::clamp(std::atan(aR / 9.81f) / lim, -1.0f, 1.0f);    // yaw: tilt to the right
+        // in a wind the pilot turns the wing edge-on to it (the belly across it): roll stick,
+        // a rate about the nose
+        if (gW20 > 1.0f) {
+          const float wx = wind.c, wz = wind.s;                // the mean wind's direction
+          const float cr = (bel[0] * wz - bel[1] * wx) / nb;   // belly x wind (about up): sin of the angle
+          const float dt_ = (bel[0] * wx + bel[1] * wz) / nb;  // cos
+          // belly across the wind: drive the cos to 0, toward the nearer of the two
+          const float err = std::atan2(dt_, std::fabs(cr)) * (cr >= 0.0f ? 1.0f : -1.0f);
+          in.rcData[0] = std::clamp(gRollSign * 0.6f * err, -0.5f, 0.5f);
+        }
         const float ez = r[2] - sv[1];
         thrI = std::clamp(thrI + 0.03f * ez * dt, -0.3f, 0.3f);
         in.rcData[2] = std::clamp(0.42f + thrI + 0.08f * ez - 0.15f * sv[4], -1.0f, 1.0f);
@@ -721,6 +732,7 @@ int main(int argc, char** argv) {
     else if (a == "--wind-h0") gWindH0 = std::stof(val("wind-h0"));
     else if (a == "--seed") gSeed = (unsigned)std::stoul(val("seed"));
     else if (a == "--yaw0") gYaw0 = std::stof(val("yaw0"));
+    else if (a == "--roll-sign") gRollSign = std::stof(val("roll-sign"));
     else if (a == "--thr") gThrottle = std::stof(val("thr"));
     else if (a == "--hold") gHoldUntil = std::stof(val("hold"));
     else if (a == "--inj") {
