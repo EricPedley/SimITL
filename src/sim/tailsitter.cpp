@@ -1023,7 +1023,9 @@ namespace SimITL{
     copy(linVel, mSimState->stateInput.linearVelocity);
     vec3 angVel;
     copy(angVel, mSimState->stateInput.angularVelocity);
-    const vec3 vA = xform_inv(basisA, linVel);
+    vec3 windW;
+    copy(windW, mSimState->stateInput.wind);
+    const vec3 vA = xform_inv(basisA, linVel - windW);   // the airflow's
     const vec3 wA = xform_inv(basisA, angVel);
 
     // prop disk stations, aerospace frame {right, left}
@@ -1241,6 +1243,8 @@ namespace SimITL{
 
     vec3 vW; copy(vW, state.linearVelocity);
     vec3 wW; copy(wW, state.angularVelocity);
+    vec3 windW; copy(windW, state.wind);
+    const vec3 vAir = vW - windW;                  // the motion through the air
 
     const float tMean = 0.5f * (mSimState->motorsState[0].thrust + mSimState->motorsState[1].thrust);
     const float tSplit = 0.5f * ts.yawAuthorityScale
@@ -1248,7 +1252,7 @@ namespace SimITL{
     const float thrust[2] = {tMean + tSplit, tMean - tSplit};
 
     vec3 fAero, mAero;
-    computeForces(vW, wW, basis, mServoDeg[0], mServoDeg[1], thrust,
+    computeForces(vAir, wW, basis, mServoDeg[0], mServoDeg[1], thrust,
                   fAero, mAero);
     const vec3 fStripSum = fAero, mStripSum = mAero;
 
@@ -1279,7 +1283,7 @@ namespace SimITL{
     // diagnostics: airflow at the CG and the moment split
     {
       StateOutput& so = mSimState->stateOutput;
-      const vec3 vAc = xform_inv(basisA, vW);
+      const vec3 vAc = xform_inv(basisA, vAir);
       const float V = length(vAc);
       so.airspeed = V;
       so.alphaDeg = atan2f(vAc[2], vAc[0]) * 180.0f / float(M_PI);
@@ -1293,7 +1297,7 @@ namespace SimITL{
       if (mDiagnostics){
         const int32_t stalled[2] = {mStalled[0], mStalled[1]};
         vec3 fBare, mBare;
-        computeForces(vW, wW, basis, 0.0f, 0.0f, thrust, fBare, mBare);
+        computeForces(vAir, wW, basis, 0.0f, 0.0f, thrust, fBare, mBare);
         mStalled[0] = stalled[0];
         mStalled[1] = stalled[1];
         for (int k = 0; k < 3; k++) so.elevonMoment[k] = mStripSum[k] - mBare[k];
@@ -1310,6 +1314,12 @@ namespace SimITL{
     fW = fW + grav;
 
     vec3 acc = fW / std::max(ts.mass, 1e-3f);
+    // on the ground (StateInput.contact, set by the host): held at rest until the
+    // forces lift it, the accelerometer reading the ground's reaction
+    if (state.contact && acc[1] <= 0.0f) {
+      acc = vec3{0.0f, 0.0f, 0.0f};
+      vW = vec3{0.0f, 0.0f, 0.0f};
+    }
     mSimState->acceleration = acc;
     vec3 linVel = vW + acc * static_cast<float>(dt);
     copy(state.linearVelocity, linVel);

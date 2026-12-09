@@ -7,6 +7,10 @@
  *     of motor outputs, servo outputs, elevon deflections, attitude and
  *     rates.  Used for the M1 mixer-sign verification and sanity flights.
  *
+ *   simitl-wing flight --wing <as_built.json> --eeprom E --plan plan.csv [wind]
+ *     A whole flight from the ground: the pilot model flies the plan's targets in
+ *     TAILSITTER ANGLE and flips the RNN switch (see runFlight).
+ *
  *   simitl-wing forces --wing <as_built.json> --grid <grid.csv> --out <out.csv>
  *     Evaluates the aerodynamic force/moment model on a grid of states for
  *     the C++ <-> Python equivalence test.  No Betaflight, no eeprom.
@@ -19,6 +23,9 @@
  */
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <random>
 #include <cstdio>
 #include <cstring>
 #include <csignal>
@@ -431,6 +438,219 @@ static int runReplay(const std::string& wingPath, const std::string& eeprom,
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// flight: a whole flight from the ground, as the real one goes -- power-up on the
+// ground (sitting on the tail, nose up), the pilot arms, takes off and flies in
+// TAILSITTER ANGLE, flips the RNN switch (AUX3), and takes over again when it goes
+// off or the policy hands back.  Dryden wind (the training env's, wind.h) at the
+// airframe's height above the ground.
+//
+//   simitl-wing flight --wing W --eeprom E --plan plan.csv [--w20 m/s --wind-dir deg
+//       --gust-vref m/s --wind-h0 m --seed n --yaw0 deg --logms ms]
+//
+// plan.csv rows "t,x,y,z,rnn" (t from arming, s): the pilot's target position
+// (world, y up, the takeoff spot at the origin) and the RNN switch, each held until
+// the next row.  The pilot: a human-paced position loop (150 ms reaction, a few
+// m/s^2) on the true state, tilt sticks along the airframe's belly and right wing,
+// throttle about the hover.
+
+struct Dryden {
+  // MIL-F-8785C low-altitude: W20 the wind 20 ft up from direction (c, s) in the
+  // world x-z plane; unit u (first order) and v, w (second order) gusts with time
+  // constants at height h0, scaled at the current height (ocean/tailsitter wind.h)
+  float w20 = 0.0f, c = 1.0f, s = 0.0f, T[3] = {1, 1, 1}, dry[4] = {0, 0, 0, 0}, g[3] = {0, 0, 0};
+  std::mt19937 rng;
+  std::normal_distribution<float> nd{0.0f, 1.0f};
+  static constexpr float FT = 0.3048f, Z0 = 0.15f * 0.3048f;
+  static void at(float w20, float h, float& W, float& su, float& sw) {
+    h = std::max(h, 3.0f);
+    const float hf = h / FT;
+    W = w20 * std::log(h / Z0) / std::log(20.0f * FT / Z0);
+    sw = 0.1f * w20;
+    su = sw / std::pow(0.177f + 0.000823f * hf, 0.4f);
+  }
+  void init(float w20_, float dirDeg, float vref, float h0, unsigned seed) {
+    w20 = w20_;
+    c = std::cos(dirDeg * float(M_PI) / 180.0f); s = std::sin(dirDeg * float(M_PI) / 180.0f);
+    rng.seed(seed);
+    const float h = std::max(h0, 3.0f), hf = h / FT;
+    float W, su, sw;
+    at(w20, h, W, su, sw);
+    const float V = std::max(W, vref);
+    const float Lu = h / std::pow(0.177f + 0.000823f * hf, 1.2f);
+    T[0] = T[1] = Lu / V;
+    T[2] = h / V;
+    for (int k = 0; k < 2; k++) {
+      dry[2 * k] = nd(rng);
+      dry[2 * k + 1] = 0.5f * dry[2 * k] + 0.8660254f * 0.5773503f * nd(rng);
+    }
+    g[0] = nd(rng);
+  }
+  void step(float dt) {
+    const float au = std::exp(-dt / T[0]);
+    g[0] = au * g[0] + std::sqrt(1.0f - au * au) * nd(rng);
+    for (int k = 0; k < 2; k++) {
+      const float a = std::exp(-dt / T[1 + k]);
+      float* y = dry + 2 * k;
+      y[1] += (1.0f - a) * (y[0] - y[1]);
+      y[0] = a * y[0] + std::sqrt(1.0f - a * a) * nd(rng);
+      g[1 + k] = (1.7320508f * y[0] + (1.0f - 1.7320508f) * y[1]) * 0.70710678f;
+    }
+  }
+  Vec3F world(float h) const {
+    float W, su, sw;
+    at(w20, h, W, su, sw);
+    const float u = W + su * g[0], v = su * g[1];
+    return Vec3F{c * u - s * v, sw * g[2], s * u + c * v};
+  }
+};
+
+static float gW20 = 0.0f, gWindDir = 0.0f, gGustVref = 8.0f, gWindH0 = 10.0f, gYaw0 = 0.0f;
+static unsigned gSeed = 1;
+static std::string gPlanPath;
+
+static int runFlight(const std::string& wingPath, const std::string& eeprom) {
+  StateInit si{};
+  loadWingConfigInto(wingPath, si);
+  if (!eeprom.empty()) {
+    std::fill(si.eepromName, si.eepromName + 512, 0);
+    memcpy(si.eepromName, eeprom.c_str(), std::min(eeprom.size(), (size_t)511));
+    si.eepromName[511] = '\0';
+  }
+  std::vector<std::array<float, 5>> plan;   // t, x, y, z, rnn
+  {
+    std::ifstream in(gPlanPath);
+    if (!in.is_open()) { fmt::print(stderr, "cannot open plan {}\n", gPlanPath); return 1; }
+    std::string line;
+    while (std::getline(in, line)) {
+      if (line.empty() || !(isdigit((unsigned char)line[0]) || line[0] == '-')) continue;
+      std::replace(line.begin(), line.end(), ',', ' ');
+      std::istringstream ls(line);
+      std::array<float, 5> r{};
+      if (ls >> r[0] >> r[1] >> r[2] >> r[3] >> r[4]) plan.push_back(r);
+    }
+  }
+  if (plan.empty()) { fmt::print(stderr, "empty plan\n"); return 1; }
+
+  StateInput in{};
+  in.delta = 0.001f;
+  in.vbat = 4.2f;
+  // on the ground, nose up (sim z = +y), heading yaw0 about the vertical: port along
+  // (cos, 0, -sin) yaw0, dorsal along (-sin, 0, -cos) yaw0
+  const float cy = std::cos(gYaw0 * float(M_PI) / 180.0f), sy = std::sin(gYaw0 * float(M_PI) / 180.0f);
+  in.rotation[0] = { cy, -sy, 0.0f};
+  in.rotation[1] = { 0.0f, 0.0f, 1.0f};
+  in.rotation[2] = {-sy, -cy, 0.0f};
+  in.position = {0.0f, 0.0f, 0.0f};
+  const Vec3F groundRot[3] = {in.rotation[0], in.rotation[1], in.rotation[2]};
+
+  Dryden wind;
+  wind.init(gW20, gWindDir, gGustVref, gWindH0, gSeed);
+
+  simitl_init(si);
+
+  fmt::print("t,armed,m0,m1,sv0,sv1,elevL,elevR,wx,wy,wz,vx,vy,vz,posx,posy,posz,"
+             "rc0,rc1,rc2,rc3,rc6,r00,r01,r02,r10,r11,r12,r20,r21,r22,rpm0,rpm1,"
+             "dbg0,dbg1,dbg2,dbg3,dbg4,dbg5,dbg6,dbg7,windx,windy,windz,ground\n");
+
+  const float dt = in.delta, BOOT = 5.5f, DELAY = 0.15f;
+  const int nDelay = int(DELAY / dt);
+  std::vector<std::array<float, 6>> seen(nDelay + 1);   // the pilot's view: p, v (delayed)
+  size_t seenHead = 0;
+  const float dur = plan.back()[0] + BOOT + 2.0f;
+  float t = 0.0f, thrI = 0.0f, pI[2] = {0.0f, 0.0f};
+  bool onGround = true, wasArmed = false;
+  long step = 0;
+  while (running && t < dur) {
+    // the pilot's (delayed) view of the airframe
+    seen[seenHead] = {in.position.x, in.position.y, in.position.z,
+                      in.linearVelocity.x, in.linearVelocity.y, in.linearVelocity.z};
+    const auto& sv = seen[(seenHead + 1) % seen.size()];
+    seenHead = (seenHead + 1) % seen.size();
+
+    for (int i = 0; i < 8; i++) in.rcData[i] = -1.0f;
+    in.rcData[0] = in.rcData[1] = in.rcData[3] = 0.0f;
+    const float st = t - BOOT;
+    if (st >= 0.0f) {
+      size_t k = 0;
+      while (k + 1 < plan.size() && plan[k + 1][0] <= st) k++;
+      const auto& r = plan[k];
+      in.rcData[4] = 1.0f;                       // arm
+      in.rcData[5] = 1.0f;                       // TAILSITTER ANGLE
+      in.rcData[6] = r[4] > 0.5f ? 1.0f : -1.0f; // RNN
+      if (wasArmed && r[2] > 0.2f) {
+        // the belly and right wing, horizontal (sim body: x port, y dorsal; rows -> world)
+        const float bel[2] = {-in.rotation[0].y, -in.rotation[2].y}, rgt[2] = {-in.rotation[0].x, -in.rotation[2].x};
+        // (and an integral: the pilot trims out the hover's drift)
+        pI[0] = std::clamp(pI[0] + 0.08f * (r[1] - sv[0]) * dt, -3.0f, 3.0f);
+        pI[1] = std::clamp(pI[1] + 0.08f * (r[3] - sv[2]) * dt, -3.0f, 3.0f);
+        const float ax = 0.5f * (r[1] - sv[0]) - 1.3f * sv[3] + pI[0], az = 0.5f * (r[3] - sv[2]) - 1.3f * sv[5] + pI[1];
+        const float an = std::sqrt(ax * ax + az * az), sc = an > 4.0f ? 4.0f / an : 1.0f;
+        const float nb = std::sqrt(bel[0] * bel[0] + bel[1] * bel[1]) + 1e-6f;
+        const float nr = std::sqrt(rgt[0] * rgt[0] + rgt[1] * rgt[1]) + 1e-6f;
+        const float aB = sc * (ax * bel[0] + az * bel[1]) / nb, aR = sc * (ax * rgt[0] + az * rgt[1]) / nr;
+        const float lim = 45.0f * float(M_PI) / 180.0f;
+        in.rcData[1] = std::clamp(std::atan(aB / 9.81f) / lim, -1.0f, 1.0f);    // pitch: tilt to the belly
+        in.rcData[3] = std::clamp(std::atan(aR / 9.81f) / lim, -1.0f, 1.0f);    // yaw: tilt to the right
+        const float ez = r[2] - sv[1];
+        thrI = std::clamp(thrI + 0.03f * ez * dt, -0.3f, 0.3f);
+        in.rcData[2] = std::clamp(0.42f + thrI + 0.08f * ez - 0.15f * sv[4], -1.0f, 1.0f);
+      }
+    }
+    wind.step(dt);
+    in.wind = onGround ? Vec3F{0.0f, 0.0f, 0.0f} : wind.world(in.position.y);
+    in.contact = onGround ? 1 : 0;
+
+    simitl_update(in);
+    const StateOutput& o = simitl_get_state();
+    if (o.armed) wasArmed = true;
+    const quat q{o.orientation.x, o.orientation.y, o.orientation.z, o.orientation.w};
+    const mat3 rot = quat_to_mat3(q);
+    copy(in.rotation, rot);
+    in.angularVelocity = o.angularVelocity;
+    in.linearVelocity = o.linearVelocity;
+    in.position.x += o.linearVelocity.x * dt;
+    in.position.y += o.linearVelocity.y * dt;
+    in.position.z += o.linearVelocity.z * dt;
+    // the ground: at rest on it until the thrust lifts it
+    if (in.position.y <= 0.0f) {
+      in.position.y = 0.0f;
+      if (in.linearVelocity.y <= 0.0f) {
+        onGround = true;
+        in.linearVelocity = {0.0f, 0.0f, 0.0f};
+        in.angularVelocity = {0.0f, 0.0f, 0.0f};
+        for (int i = 0; i < 3; i++) in.rotation[i] = groundRot[i];
+      }
+    } else {
+      onGround = false;
+    }
+
+    if (step++ % gLogMs == 0) {
+      fmt::print("{:.3f},{},{:.3f},{:.3f},{:.0f},{:.0f},{:.2f},{:.2f},"
+                 "{:.3f},{:.3f},{:.3f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},"
+                 "{:.3f},{:.3f},{:.3f},{:.3f},{:.0f},"
+                 "{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.0f},{:.0f},"
+                 "{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.2f},{:.2f},{:.2f},{}\n",
+                 t, (int)o.armed, o.motorOutput[0], o.motorOutput[1], o.servoOutput[0], o.servoOutput[1],
+                 o.elevonDeg[0], o.elevonDeg[1],
+                 o.angularVelocity.x, o.angularVelocity.y, o.angularVelocity.z,
+                 in.linearVelocity.x, in.linearVelocity.y, in.linearVelocity.z,
+                 in.position.x, in.position.y, in.position.z,
+                 in.rcData[0], in.rcData[1], in.rcData[2], in.rcData[3], in.rcData[6],
+                 in.rotation[0].x, in.rotation[0].y, in.rotation[0].z,
+                 in.rotation[1].x, in.rotation[1].y, in.rotation[1].z,
+                 in.rotation[2].x, in.rotation[2].y, in.rotation[2].z,
+                 o.motorRpm[0], o.motorRpm[1],
+                 o.fcDebug[0], o.fcDebug[1], o.fcDebug[2], o.fcDebug[3],
+                 o.fcDebug[4], o.fcDebug[5], o.fcDebug[6], o.fcDebug[7],
+                 in.wind.x, in.wind.y, in.wind.z, (int)onGround);
+    }
+    t += dt;
+  }
+  simitl_stop();
+  return 0;
+}
+
 // Leave without running static destructors.  SimITL's Sim singleton joins its
 // websocket thread in its destructor, and that thread can sit in libwebsockets'
 // poll() for up to ~30 s (lws ignores the service timeout, and
@@ -494,6 +714,13 @@ int main(int argc, char** argv) {
       sscanf(s.c_str(), "%f,%f,%f", &gKick[0], &gKick[1], &gKick[2]);
     }
     else if (a == "--probe") gProbe = true;
+    else if (a == "--plan") gPlanPath = val("plan");
+    else if (a == "--w20") gW20 = std::stof(val("w20"));
+    else if (a == "--wind-dir") gWindDir = std::stof(val("wind-dir"));
+    else if (a == "--gust-vref") gGustVref = std::stof(val("gust-vref"));
+    else if (a == "--wind-h0") gWindH0 = std::stof(val("wind-h0"));
+    else if (a == "--seed") gSeed = (unsigned)std::stoul(val("seed"));
+    else if (a == "--yaw0") gYaw0 = std::stof(val("yaw0"));
     else if (a == "--thr") gThrottle = std::stof(val("thr"));
     else if (a == "--hold") gHoldUntil = std::stof(val("hold"));
     else if (a == "--inj") {
@@ -512,6 +739,7 @@ int main(int argc, char** argv) {
   int rc = 0;
   if (mode == "forces") rc = runForces(wingPath, gridPath, outPath);
   else if (mode == "replay") rc = runReplay(wingPath, eeprom, sticksPath);
+  else if (mode == "flight") rc = runFlight(wingPath, eeprom);
   else rc = runIdle(wingPath, eeprom, duration, verbose, frozen, injOmega);
   return exitNow(rc);
 }

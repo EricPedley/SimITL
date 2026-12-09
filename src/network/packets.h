@@ -326,6 +326,10 @@ struct StateInput{
   // 1: bypass Betaflight PID and use motorPwm[] directly
   uint8_t openLoop = 0;
 
+  // the air's velocity, world (m/s): the tailsitter's aerodynamics and prop inflow see the
+  // motion relative to it (the quad physics ignores it)
+  Vec3F wind {};
+
   // 1: keep the quad fixed in space (linear velocity forced to zero each
   // physics step) without bypassing the controller. Used to isolate rate
   // control experiments from ballistic descent and velocity-driven aero

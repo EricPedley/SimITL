@@ -190,22 +190,23 @@ namespace SimITL{
     // the GPS solution (gpsSol, as Betaflight's MSP GPS provider takes it: gps_provider =
     // MSP): with RNN_POLICY=1 a u-blox M10 at 10 Hz from the true motion (ts_ins.h's sensor
     // model: latency, drift, noise; rnnGpsFix below), otherwise the exact position every
-    // step.  Geodetic from the sim world (x east, y up, z south: right-handed, as its physics)
+    // step.  Geodetic from the sim world as Betaflight's attitude takes it (tailsitter.cpp
+    // updateGyro: earth x, y, z = world z, x, y, so north = z, west = x, up = y)
     static int rnnEnabled = -1;
     static void writeGps(const SimState& simState, const float p[3], const float v[3]){
       const float M_PER_E7 = 0.01113195f;
       const float cosLat0 = std::cos(simState.stateInit.gps.lat * 1e-7f * float(M_PI) / 180.0f);
       BF::gpsSetFixState(true);
       BF::gpsSol.numSat = 12;
-      BF::gpsSol.llh.lat = simState.stateInit.gps.lat + int32_t(std::lround(-p[2] / M_PER_E7));
-      BF::gpsSol.llh.lon = simState.stateInit.gps.lon + int32_t(std::lround(p[0] / (M_PER_E7 * cosLat0)));
+      BF::gpsSol.llh.lat = simState.stateInit.gps.lat + int32_t(std::lround(p[2] / M_PER_E7));
+      BF::gpsSol.llh.lon = simState.stateInit.gps.lon + int32_t(std::lround(-p[0] / (M_PER_E7 * cosLat0)));
       BF::gpsSol.llh.altCm = simState.stateInit.gps.alt + int32_t(std::lround(p[1] * 100.0f));
-      BF::gpsSol.velned.velN = int16_t(std::lround(-v[2] * 100.0f));
-      BF::gpsSol.velned.velE = int16_t(std::lround(v[0] * 100.0f));
+      BF::gpsSol.velned.velN = int16_t(std::lround(v[2] * 100.0f));
+      BF::gpsSol.velned.velE = int16_t(std::lround(-v[0] * 100.0f));
       BF::gpsSol.velned.velD = int16_t(std::lround(-v[1] * 100.0f));
       BF::gpsSol.groundSpeed = uint16_t(std::lround(std::sqrt(v[0] * v[0] + v[2] * v[2]) * 100.0f));
       BF::gpsSol.speed3d = uint16_t(std::lround(std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) * 100.0f));
-      BF::gpsSol.groundCourse = uint16_t((int(std::lround(std::atan2(v[0], -v[2]) * 1800.0f / float(M_PI))) + 3600) % 3600);
+      BF::gpsSol.groundCourse = uint16_t((int(std::lround(std::atan2(-v[0], v[2]) * 1800.0f / float(M_PI))) + 3600) % 3600);
       BF::gpsSol.time += 100;
       BF::gpsSol.navIntervalMs = 100;
       BF::GPS_update |= BF::GPS_MSP_UPDATE;
