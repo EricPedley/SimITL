@@ -169,6 +169,14 @@ static int callback_minimal(struct lws *wsi, enum lws_callback_reasons reason,vo
     //if(size){
     //  printf("rx:");
     //}
+    if (wsPort->port.rxCallback) {
+      // a callback port (a serial RX: CRSF, MAVLink, ...) takes each byte as a UART's
+      // interrupt hands it, not from the buffer
+      while (size--) {
+        wsPort->port.rxCallback(*(data++), wsPort->port.rxCallbackData);
+      }
+      break;
+    }
     while (size--) {
       //printf("%02X.", *data);
       wsPort->port.rxBuffer[wsPort->port.rxBufferHead] = *(data++);
@@ -367,7 +375,9 @@ void wsUpdate(){
   for(int i = 0; i < SERIAL_PORT_COUNT; i++){
     if(wsPortInitialized[i]){
       wsPort_t* ws = &wsSerialPorts[i];
-      int n = lws_service(ws->context, 1000);
+      // non-blocking (lws 4 treats a positive timeout as "until the next event": one idle
+      // port's context would starve the others; the caller's thread paces the polling)
+      int n = lws_service(ws->context, -1);
       if(n<0){
         fprintf(stderr,
                 "timeout port %u for UART%u failed!!\n",
