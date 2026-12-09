@@ -639,11 +639,11 @@ static int runFlight(const std::string& wingPath, const std::string& eeprom) {
       }
     }
     if (held && st >= gHandLaunch && wasArmed) {
-      // thrown: forward along the belly's horizontal direction, a little up
+      // released with a small toss up (vertical only: a velocity set at once is a jump the
+      // accelerometer never feels, and a horizontal one would hand the heading fit a false window)
       held = false;
       onGround = false;
-      const float bx = -in.rotation[0].y, bz = -in.rotation[2].y, bn = std::sqrt(bx * bx + bz * bz) + 1e-6f;
-      in.linearVelocity = {3.0f * bx / bn, 1.0f, 3.0f * bz / bn};
+      in.linearVelocity = {0.0f, 1.0f, 0.0f};
     }
     if (held) {
       // the hand: the position pinned, a slow wobble of the attitude (~0.3 rad/s)
