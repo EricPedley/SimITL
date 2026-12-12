@@ -171,6 +171,14 @@ struct TailsitterInit {
   float batOcvV[MAX_OCV_POINTS] = {};    // open-circuit V per cell
   float parasiteCdA = 0.0f;      // drag area of the non-wing parts (booms,
                                  // motors, props, pod), m^2, at the CG
+  // The airframe moving along its span (sideslip): cross-flow drag area of the
+  // side the body and the wing's cut tips present (projected area x a bluff-
+  // body Cd), m^2, at bodySideX m fwd of the CG and bodySideZ m below it; the
+  // strips' spanwise flow gets only skin friction (sim/wing_jax.py
+  // body_side_forces).  0: none.
+  float bodySideCdA = 0.0f;
+  float bodySideX = 0.0f;
+  float bodySideZ = 0.0f;
   // Vertical fins / winglets as flat plates in the body x-z plane: normal
   // (side) force from the flow they see, attached lift slope plus cross-flow
   // drag, and profile drag; no interference with the wing lattice and no

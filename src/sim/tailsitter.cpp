@@ -942,6 +942,16 @@ namespace SimITL{
       F = F - vA * (0.5f * TS_RHO * sp * ts.parasiteCdA);
     }
 
+    // the airframe moving along its span: cross-flow drag on the bluff side the
+    // body and the wing's cut tips present (sim/wing_jax.py body_side_forces)
+    if (ts.bodySideCdA > 0.0f) {
+      const vec3 r{ts.bodySideX, 0.0f, ts.bodySideZ};
+      const float vy = (vA + cross(wA, r))[1];
+      const vec3 f{0.0f, -0.5f * TS_RHO * fabsf(vy) * vy * ts.bodySideCdA, 0.0f};
+      F = F + f;
+      M = M + cross(r, f);
+    }
+
     // vertical fins: flat plates in the x-z plane (sim/wing_jax.py fin_forces)
     for (int i = 0; i < std::min<int>(ts.numFins, 4); i++){
       const vec3 r{ts.finX[i], ts.finY[i], ts.finZ[i]};
