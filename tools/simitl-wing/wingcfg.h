@@ -134,6 +134,9 @@ inline void loadWingConfigInto(const std::string& path, StateInit& s) {
     ts.numStrips      = a.get("numStrips").asInt(ts.numStrips);
     ts.liftCutoffSweepDeg = (float)a.get("liftCutoffSweepDeg").asNumber(ts.liftCutoffSweepDeg);
     ts.parasiteCdA    = (float)a.get("parasiteCdA").asNumber(ts.parasiteCdA);
+    ts.bodySideCdA    = (float)a.get("bodySideCdA").asNumber(ts.bodySideCdA);
+    ts.bodySideX      = (float)a.get("bodySideX").asNumber(ts.bodySideX);
+    ts.bodySideZ      = (float)a.get("bodySideZ").asNumber(ts.bodySideZ);
   }
   // "fins": {"<name>": {"x": m fwd of CG, "y": m right of CG, "z": m below
   //                     CG, "area": m^2, "aspect": h^2/S}, ...}  (at most four)
